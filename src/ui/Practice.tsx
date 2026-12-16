@@ -1,0 +1,261 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { guest, type Attempt, type Journal, type Outcome, type Run } from '../core/storage'
+import { adaptiveTarget, categoryStats } from '../core/stats'
+import type { Question, SessionRules, Settings, Trainer } from '../core/trainer'
+
+interface Entry {
+  attempt: Attempt
+  question: Question
+  input: string
+}
+
+export interface Setup {
+  trainer: Trainer
+  mode: string
+  settings: Settings
+  rules: SessionRules
+}
+
+export function secondsLabel(ms: number) {
+  return `${(ms / 1000).toFixed(1)} s`
+}
+
+function timerLabel(ms: number): string {
+  const seconds = Math.ceil(Math.max(0, ms) / 1000)
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+export function Practice({ setup, journal, onClose }: { setup: Setup; journal: Journal; onClose: () => void }) {
+  const { trainer, mode, settings, rules } = setup
+  const [runId] = useState(() => crypto.randomUUID())
+  const [question, setQuestion] = useState<Question>()
+  const [entries, setEntries] = useState<Entry[]>([])
+  const [answer, setAnswer] = useState('')
+  const [feedback, setFeedback] = useState<Entry>()
+  const [finished, setFinished] = useState<Run>()
+  const [issue, setIssue] = useState('')
+  const [remaining, setRemaining] = useState(rules.seconds ? rules.seconds * 1000 : undefined)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const finishRef = useRef<HTMLButtonElement>(null)
+  const started = useRef(0)
+  const deadline = useRef<number | undefined>(undefined)
+  const activeAttempt = useRef<string | undefined>(undefined)
+  const initialized = useRef(false)
+
+  function serve() {
+    const history = journal.getHistory()
+    const target = mode === 'adaptive'
+      ? adaptiveTarget(categoryStats(history.attempts.filter(a => a.trainer === trainer.id), trainer.categories), Math.random)
+      : undefined
+    try {
+      const next = trainer.generate({ settings, seen: history.seen, random: Math.random, target })
+      if (next.structure) journal.store({ id: next.structure, type: 'seen' })
+      started.current = Date.now()
+      activeAttempt.current = crypto.randomUUID()
+      if (!deadline.current && rules.seconds) deadline.current = started.current + rules.seconds * 1000
+      setQuestion(next)
+      setAnswer('')
+      setFeedback(undefined)
+      setIssue('')
+    } catch (error) {
+      setQuestion(undefined)
+      setFeedback(undefined)
+      setIssue(error instanceof Error ? error.message : 'Could not load a question.')
+    }
+  }
+
+  useEffect(() => {
+    if (initialized.current) return
+    initialized.current = true
+    serve()
+  }, [])
+
+  useLayoutEffect(() => {
+    if (finished) finishRef.current?.focus()
+    else inputRef.current?.focus()
+  }, [question, feedback, finished])
+
+  function save(outcome: Outcome, value: string, timeout = false): Entry | undefined {
+    if (!question || !activeAttempt.current) return
+    const current = activeAttempt.current
+    const now = Date.now()
+    const elapsedMs = Math.min(7 * 24 * 3600 * 1000, Math.max(0, (timeout ? deadline.current ?? now : now) - started.current))
+    const attempt: Attempt = {
+      id: current, trainer: trainer.id, mode, at: now, elapsedMs, outcome, categories: question.categories,
+    }
+    try {
+      const { id, ...data } = attempt
+      journal.store({ id, type: 'attempt', data })
+    } catch {
+      setIssue('History could not be saved. Free some browser storage and try again.')
+      return
+    }
+    activeAttempt.current = undefined
+    setIssue('')
+    return { attempt, question, input: value }
+  }
+
+  function finish(all: Entry[]) {
+    if (finished) return
+    if (!all.length) {
+      onClose()
+      return
+    }
+    const correct = all.filter(e => e.attempt.outcome === 'correct').length
+    const wrong = all.filter(e => e.attempt.outcome === 'wrong').length
+    const run: Run = {
+      id: runId, trainer: trainer.id, mode, at: Date.now(),
+      score: correct - (rules.penalize ? wrong : 0), correct, wrong, skipped: all.length - correct - wrong,
+    }
+    const { id, ...data } = run
+    try {
+      journal.store({ id, type: 'run', data })
+      setFinished(run)
+      setIssue('')
+    } catch {
+      setIssue('The set summary could not be saved. Free some browser storage and try again.')
+    }
+  }
+
+  function advance(all: Entry[]) {
+    if (rules.count !== undefined && all.length >= rules.count) finish(all)
+    else serve()
+  }
+
+  function endTimed() {
+    if (finished) return
+    if (activeAttempt.current) {
+      const missed = save('skip', '', true)
+      if (!missed) return
+      const all = [...entries, missed]
+      setEntries(all)
+      finish(all)
+    } else {
+      finish(entries)
+    }
+  }
+
+  function submit(skip = false) {
+    if (finished || !question) return
+    if (deadline.current && Date.now() >= deadline.current) {
+      endTimed()
+      return
+    }
+    if (feedback) {
+      advance(entries)
+      return
+    }
+    if (!skip && !activeAttempt.current) {
+      if (rules.count !== undefined && entries.length >= rules.count) finish(entries)
+      return
+    }
+    const index = /^[1-5]$/.test(answer.trim()) ? Number(answer.trim()) - 1 : -1
+    const selected = question.choices ? question.choices[index] : answer
+    const correct = skip || selected === undefined ? undefined : trainer.check(question, selected)
+    if (!skip && correct === undefined) {
+      setIssue(question.choices ? 'Choose an answer by entering its number.' : 'Enter a number, fraction or percentage.')
+      inputRef.current?.focus()
+      return
+    }
+    const entry = save(skip ? 'skip' : correct ? 'correct' : 'wrong', skip ? '' : selected ?? '')
+    if (!entry) return
+    const all = [...entries, entry]
+    setEntries(all)
+    if (rules.feedback) setFeedback(entry)
+    else advance(all)
+  }
+
+  useEffect(() => {
+    if (finished || !deadline.current) return
+    const tick = () => {
+      const left = Math.max(0, deadline.current! - Date.now())
+      setRemaining(left)
+      if (!left) endTimed()
+    }
+    const interval = window.setInterval(tick, 250)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [question, entries, finished])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.repeat || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || finished) return
+      if (event.key === 'Escape') finish(entries)
+      if (event.key.toLowerCase() === 's' && !feedback && activeAttempt.current) {
+        event.preventDefault()
+        submit(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const modeLabel = trainer.modes.find(item => item.id === mode)?.label
+  if (finished) {
+    const avg = entries.reduce((sum, e) => sum + e.attempt.elapsedMs, 0) / entries.length
+    const answered = finished.correct + finished.wrong
+    const rows = categoryStats(entries.map(e => e.attempt), trainer.categories).filter(row => row.seen)
+    return <section className="screen practice-width">
+      <div className="screen-title"><div><p className="eyebrow">{modeLabel}</p><h1>Set complete</h1></div></div>
+      <div className="result-grid">
+        <div><span>Score</span><strong>{finished.score}</strong></div>
+        <div><span>Accuracy</span><strong>{answered ? Math.round(finished.correct / answered * 100) + '%' : '—'}</strong></div>
+        <div><span>Avg. time</span><strong>{secondsLabel(avg)}</strong></div>
+        <div><span>Skipped</span><strong>{finished.skipped}</strong></div>
+      </div>
+      <section className="panel"><h2>Time by category</h2><div className="table-wrap"><table><thead><tr><th>Category</th><th>Questions</th><th>Avg. time</th></tr></thead>
+        <tbody>{rows.map(row => <tr key={row.category}><td>{row.category}</td><td>{row.seen}</td><td>{secondsLabel(row.averageMs!)}</td></tr>)}</tbody>
+      </table></div></section>
+      <section className="panel review"><h2>Mistakes and skips</h2>
+        {entries.every(e => e.attempt.outcome === 'correct') && <p className="muted">All questions answered correctly.</p>}
+        {entries.map((entry, index) => entry.attempt.outcome === 'correct' ? null : <div className="review-row" key={entry.attempt.id}>
+          <p><span className="muted">{index + 1}. </span>{entry.question.prompt}</p>
+          <p className="muted">{entry.input ? `Your answer: ${entry.input}` : 'Skipped'} <span className="correct-answer"> · Correct answer: {entry.question.answer.toString()}</span></p>
+          <p className="muted">{entry.question.explanation}</p>
+        </div>)}
+      </section>
+      <button className="primary" ref={finishRef} onClick={onClose}>Back to trainer</button>
+    </section>
+  }
+
+  const number = entries.length + (feedback || !activeAttempt.current ? 0 : 1)
+  return <section className="screen practice-width">
+    <div className="screen-title"><div><p className="eyebrow">{trainer.name}</p><h1>{modeLabel}</h1></div><button className="ghost" onClick={() => finish(entries)}>Finish <kbd>Esc</kbd></button></div>
+    <div className="practice-meta">
+      <span>{number ? `Question ${number}${rules.count ? ` / ${rules.count}` : ''}` : 'Getting question'}</span>
+      <span className={remaining !== undefined && remaining <= 15_000 ? 'urgent' : ''}>{remaining === undefined ? `${entries.length} completed` : timerLabel(remaining)}</span>
+    </div>
+    {rules.count && <progress value={entries.length} max={rules.count} aria-label="Questions completed" />}
+    <div className="panel problem">
+      {question ? <>
+        <p id="question-prompt" className={question.presentation ?? 'prompt'}>{question.prompt}</p>
+        <form onSubmit={event => { event.preventDefault(); submit() }}>
+          {question.choices && <div className="choices" aria-label="Answer choices">{question.choices.map((choice, index) =>
+            <button key={choice} type="button" className={answer === String(index + 1) ? 'choice selected' : 'choice'}
+              aria-pressed={answer === String(index + 1)} onClick={() => { setAnswer(String(index + 1)); inputRef.current?.focus() }}>
+              <kbd>{index + 1}</kbd>{choice}
+            </button>)}</div>}
+          <label htmlFor="answer">{question.choices ? 'Choice number' : 'Your answer'}</label>
+          <div className="answer-row">
+            <input id="answer" ref={inputRef} value={answer} onChange={event => { setAnswer(event.target.value); setIssue('') }}
+              readOnly={Boolean(feedback)} autoComplete="off" autoCapitalize="off" spellCheck={false}
+              inputMode={question.choices ? 'numeric' : 'text'} enterKeyHint={feedback ? 'next' : 'go'}
+              placeholder={question.choices ? '1–5' : 'e.g. 3/8'} aria-invalid={Boolean(issue)} aria-describedby="question-prompt" />
+            <button className="primary" type="submit">{feedback ? 'Next' : 'Submit'} <kbd>↵</kbd></button>
+          </div>
+        </form>
+        <div className="feedback" aria-live="polite">
+          {feedback && <><strong className={feedback.attempt.outcome === 'wrong' ? 'urgent' : 'correct-answer'}>
+            {feedback.attempt.outcome === 'correct' ? 'Correct' : feedback.attempt.outcome === 'skip' ? 'Skipped' : 'Incorrect'} · {question.answer.toString()}
+          </strong><p>{question.explanation}</p></>}
+          {issue && <p className="urgent">{issue}</p>}
+        </div>
+        {!feedback && activeAttempt.current && <button className="ghost skip" onClick={() => submit(true)}>Skip <kbd>S</kbd></button>}
+      </> : <><p className="muted" role="status">{issue || 'Loading question…'}</p>{issue && <button className="secondary" onClick={serve}>Try again</button>}</>}
+    </div>
+    {journal.scope === guest && <p className="device-note">Progress is saved on this device.</p>}
+  </section>
+}
