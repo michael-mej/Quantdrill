@@ -1,8 +1,14 @@
 import type { Random } from './random'
 import type { Rational } from './rational'
 
+export interface PromptCondition {
+  text: string
+  items?: PromptCondition[]
+}
+
 export interface Question {
   prompt: string
+  layout?: { setup: string; given?: PromptCondition; ask: string; event?: PromptCondition }
   answer: Rational
   explanation: string
   categories: string[]

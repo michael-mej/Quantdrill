@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { categoryStats } from '../core/stats'
-import type { History, Run } from '../core/storage'
+import type { Attempt, History, Journal, Run } from '../core/storage'
 import type { Trainer } from '../core/trainer'
 import { secondsLabel } from './Practice'
+import { HistoryButton } from './HistoryButton'
 
 const dateLabel = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -34,11 +35,71 @@ function Chart({ runs }: { runs: Run[] }) {
         {timeRange > 0 && <text x={width - inset} y={height - 8} textAnchor="end">{dateLabel.format(sorted.at(-1)!.at)}</text>}
       </svg>
     </div>
-    <details className="past-sets"><summary>View set scores</summary><div className="table-wrap"><table>
-      <thead><tr><th>Completed</th><th>Score</th><th>Correct</th><th>Wrong</th><th>Skipped</th></tr></thead>
-      <tbody>{sorted.reverse().map(run => <tr key={run.id}><td>{fullDate.format(run.at)}</td><td>{run.score}</td><td>{run.correct}</td><td>{run.wrong}</td><td>{run.skipped}</td></tr>)}</tbody>
-    </table></div></details>
   </>
+}
+
+function Attempts({ attempts, journal, history }: { attempts: Attempt[]; journal: Journal; history: History }) {
+  const [limit, setLimit] = useState(20)
+  return <div className="history-attempts">
+    {attempts.slice(0, limit).map(attempt => {
+      const excluded = history.excluded.has(attempt.id)
+      const outcome = attempt.outcome === 'correct' ? 'Correct' : attempt.outcome === 'wrong' ? 'Incorrect' : 'Skipped'
+      return <div className="history-item" key={attempt.id}>
+        <div>
+          <strong>{attempt.questionNumber ? `Question ${attempt.questionNumber}` : fullDate.format(attempt.at)}</strong>
+          <p className="muted">{attempt.categories.join(' · ')} · {outcome} · {secondsLabel(attempt.elapsedMs)}{excluded ? ' · Excluded' : ''}</p>
+        </div>
+        <HistoryButton journal={journal} id={attempt.id} excluded={excluded} label="attempt" />
+      </div>
+    })}
+    {attempts.length > limit && <button className="ghost" onClick={() => setLimit(limit + 20)}>Show more attempts</button>}
+  </div>
+}
+
+function PracticeHistory({ runs, attempts, history, journal }: {
+  runs: Run[]; attempts: Attempt[]; history: History; journal: Journal
+}) {
+  const [limit, setLimit] = useState(12)
+  const completed = new Set(runs.map(run => run.id))
+  const includedRuns = new Map(history.runs.map(run => [run.id, run]))
+  const byRun = new Map<string, Attempt[]>()
+  const unlinked: Attempt[] = []
+  for (const attempt of attempts) {
+    if (!attempt.runId || !completed.has(attempt.runId)) {
+      unlinked.push(attempt)
+      continue
+    }
+    const group = byRun.get(attempt.runId) ?? []
+    group.push(attempt)
+    byRun.set(attempt.runId, group)
+  }
+  return <section className="panel practice-history">
+    <h2>Manage practice history</h2>
+    {runs.length === 0 && unlinked.length === 0 && <p className="muted">Practice history for this mode will appear here.</p>}
+    {runs.slice(0, limit).map(run => {
+      const excluded = history.excluded.has(run.id)
+      const summary = includedRuns.get(run.id) ?? run
+      const linked = byRun.get(run.id)
+      return <details key={run.id} className="history-set">
+        <summary>
+          <strong>{fullDate.format(run.at)}</strong>
+          <span className="muted">Score {summary.score} · {summary.correct} correct · {summary.wrong} wrong · {summary.skipped} skipped{excluded ? ' · Excluded' : ''}</span>
+        </summary>
+        <div className="history-set-body">
+          <HistoryButton journal={journal} id={run.id} excluded={excluded} label="set" />
+          {linked && !excluded && <Attempts
+            attempts={[...linked].sort((a, b) => (a.questionNumber ?? 0) - (b.questionNumber ?? 0) || a.at - b.at)}
+            journal={journal} history={history} />}
+          {!linked && run.penalize === undefined && <p className="muted">Attempts recorded before set tracking are listed separately below.</p>}
+        </div>
+      </details>
+    })}
+    {runs.length > limit && <button className="ghost" onClick={() => setLimit(limit + 12)}>Show more sets</button>}
+    {unlinked.length > 0 && <details className="history-set">
+      <summary>Attempts outside a completed set <span className="muted">({unlinked.length})</span></summary>
+      <Attempts attempts={unlinked.sort((a, b) => b.at - a.at)} history={history} journal={journal} />
+    </details>}
+  </section>
 }
 
 export function Recommendations({ rows }: { rows: ReturnType<typeof categoryStats> }) {
@@ -51,8 +112,8 @@ export function Recommendations({ rows }: { rows: ReturnType<typeof categoryStat
   </section>
 }
 
-export function Stats({ trainer, history }: { trainer: Trainer; history: History }) {
-  const [mode, setMode] = useState(trainer.modes[0].id)
+export function Stats({ trainer, history, journal, initialMode }: { trainer: Trainer; history: History; journal: Journal; initialMode?: string }) {
+  const [mode, setMode] = useState(initialMode ?? trainer.modes[0].id)
   const attempts = history.attempts.filter(a => a.trainer === trainer.id)
   const rows = categoryStats(attempts.filter(a => a.mode === mode), trainer.categories)
   const ranked = categoryStats(attempts, trainer.categories)
@@ -63,6 +124,9 @@ export function Stats({ trainer, history }: { trainer: Trainer; history: History
       </select></div>
     </div>
     <section className="panel"><h2>Score history</h2><Chart runs={history.runs.filter(run => run.trainer === trainer.id && run.mode === mode)} /></section>
+    <PracticeHistory key={mode} history={history} journal={journal}
+      runs={history.allRuns.filter(run => run.trainer === trainer.id && run.mode === mode).sort((a, b) => b.at - a.at)}
+      attempts={history.allAttempts.filter(attempt => attempt.trainer === trainer.id && attempt.mode === mode)} />
     <div className="dashboard-grid">
       <section className="panel"><h2>Performance by category</h2>
         <div className="table-wrap"><table>

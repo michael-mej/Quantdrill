@@ -106,7 +106,7 @@ export function describeExperiment(e: Experiment, random: Random): string {
     }
     case 'urn': {
       const contents = e.atoms.map(atom => `${atom.weight} ${colors[atom.value]}`).join(', ')
-      return pick(random, [`An urn contains balls of these colors: ${contents}. Draw ${n} in order, ${replacement}.`, `Draw ${n} balls one by one (${replacement}) from a bag containing ${contents} balls by color.`])
+      return pick(random, [`An urn contains ${contents} balls. Draw ${n} in order, ${replacement}.`, `Draw ${n} balls one at a time from a bag with ${contents} balls. Draw ${replacement}.`])
     }
     case 'seating':
       return pick(random, [`Seat ${people.slice(0, n).join(', ')} in a row in uniformly random order.`, `Shuffle ${people.slice(0, n).join(', ')} into ${n} numbered positions, uniformly at random.`])
@@ -117,6 +117,6 @@ export function describeExperiment(e: Experiment, random: Random): string {
     case 'walk':
       return pick(random, [`Start at 0 and take ${n} independent steps. Each step is +1 with probability ${positive}, and −1 otherwise.`, `A walker at 0 moves one unit at a time for ${n} steps. The chance of moving right each time is ${positive}, independently.`])
     case 'game':
-      return pick(random, [`A and B play independent rounds until one wins ${e.stop!.hits} rounds. A wins each round with probability ${positive}.`, `In a first-to-${e.stop!.hits} match, A takes each round with probability ${positive}; B takes it otherwise. The rounds are independent.`])
+      return pick(random, [`A and B play independent rounds until one wins ${e.stop!.hits} rounds. A wins each round with probability ${positive}.`, `In a first-to-${e.stop!.hits} match, A takes each round with probability ${positive}. B wins the other rounds. The rounds are independent.`])
   }
 }

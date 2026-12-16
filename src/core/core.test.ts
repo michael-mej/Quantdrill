@@ -65,3 +65,41 @@ test('journal imports guest records, deduplicates server rows and keeps accounts
   assert.equal(reloaded.getHistory().attempts[0].at, 1234)
   assert.ok(reloaded.getHistory().seen.has(seen))
 })
+
+test('history edits change scores, survive sync and restore in any delivery order', () => {
+  const journal = new Journal(guest, memoryStorage())
+  const runId = crypto.randomUUID()
+  const first = crypto.randomUUID()
+  const second = crypto.randomUUID()
+  const legacy = crypto.randomUUID()
+  const runData = { trainer: 'arithmetic', mode: 'set', at: 4000, score: 0, correct: 1, wrong: 1, skipped: 0, penalize: true }
+  journal.store({ id: runId, type: 'run', data: runData })
+  for (const [id, outcome, questionNumber] of [[first, 'wrong', 1], [second, 'correct', 2]] as const) {
+    journal.store({ id, type: 'attempt', data: {
+      trainer: 'arithmetic', mode: 'set', at: 1000, elapsedMs: 800, outcome,
+      categories: ['Addition'], runId, questionNumber,
+    } })
+  }
+  journal.store({ id: legacy, type: 'attempt', data: {
+    trainer: 'arithmetic', mode: 'set', at: 900, elapsedMs: 800, outcome: 'skip', categories: ['Division'],
+  } })
+  journal.setIncluded(first, false)
+  assert.equal(journal.getHistory().runs[0].score, 1)
+  assert.deepEqual(journal.getHistory().attempts.map(item => item.id), [second, legacy])
+  journal.setIncluded(runId, false)
+  assert.equal(journal.getHistory().runs.length, 0)
+  assert.deepEqual(journal.getHistory().attempts.map(item => item.id), [legacy])
+  journal.setIncluded(runId, true)
+  assert.equal(journal.getHistory().runs[0].score, 1)
+  assert.ok(journal.getHistory().excluded.has(first))
+  journal.setIncluded(first, true)
+  assert.equal(journal.getHistory().runs[0].score, 0)
+
+  const secondDevice = new Journal('second', memoryStorage())
+  secondDevice.merge([...journal.pending()].reverse())
+  assert.deepEqual(secondDevice.getHistory().runs, journal.getHistory().runs)
+  assert.equal(secondDevice.getHistory().attempts.length, 3)
+  assert.equal(secondDevice.getHistory().allAttempts.find(attempt => attempt.id === first)?.questionNumber, 1)
+  assert.equal(secondDevice.getHistory().allAttempts.find(attempt => attempt.id === legacy)?.runId, undefined)
+  assert.equal(secondDevice.getHistory().excluded.size, 0)
+})

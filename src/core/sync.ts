@@ -9,6 +9,15 @@ export function authRedirect(): string {
   return new URL(import.meta.env.BASE_URL, window.location.origin).href
 }
 
+export async function githubSignInEnabled(signal?: AbortSignal): Promise<boolean> {
+  if (!url || !key) return false
+  const endpoint = new URL('auth/v1/settings', url.endsWith('/') ? url : url + '/')
+  const response = await fetch(endpoint, { headers: { apikey: key }, signal })
+  if (!response.ok) throw new Error('Could not check sign-in availability')
+  const settings = await response.json()
+  return settings.external?.github === true
+}
+
 export type SyncStatus = 'Local only' | 'Offline' | 'Syncing' | 'Synced' | 'Sync failed'
 
 export function syncJournal(journal: Journal, changed: (status: SyncStatus) => void) {

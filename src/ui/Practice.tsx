@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { guest, type Attempt, type Journal, type Outcome, type Run } from '../core/storage'
+import { guest, type Attempt, type History, type Journal, type Outcome, type Run } from '../core/storage'
 import { adaptiveTarget, categoryStats } from '../core/stats'
 import type { Question, SessionRules, Settings, Trainer } from '../core/trainer'
+import { HistoryButton } from './HistoryButton'
+import { QuestionPrompt } from './QuestionPrompt'
 
 interface Entry {
   attempt: Attempt
@@ -25,7 +27,9 @@ function timerLabel(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
-export function Practice({ setup, journal, onClose }: { setup: Setup; journal: Journal; onClose: () => void }) {
+export function Practice({ setup, journal, history, onClose, onComplete, onStats }: {
+  setup: Setup; journal: Journal; history: History; onClose: () => void; onComplete: () => void; onStats: () => void
+}) {
   const { trainer, mode, settings, rules } = setup
   const [runId] = useState(() => crypto.randomUUID())
   const [question, setQuestion] = useState<Question>()
@@ -36,7 +40,7 @@ export function Practice({ setup, journal, onClose }: { setup: Setup; journal: J
   const [issue, setIssue] = useState('')
   const [remaining, setRemaining] = useState(rules.seconds ? rules.seconds * 1000 : undefined)
   const inputRef = useRef<HTMLInputElement>(null)
-  const finishRef = useRef<HTMLButtonElement>(null)
+  const finishRef = useRef<HTMLHeadingElement>(null)
   const started = useRef(0)
   const deadline = useRef<number | undefined>(undefined)
   const activeAttempt = useRef<string | undefined>(undefined)
@@ -82,6 +86,7 @@ export function Practice({ setup, journal, onClose }: { setup: Setup; journal: J
     const elapsedMs = Math.min(7 * 24 * 3600 * 1000, Math.max(0, (timeout ? deadline.current ?? now : now) - started.current))
     const attempt: Attempt = {
       id: current, trainer: trainer.id, mode, at: now, elapsedMs, outcome, categories: question.categories,
+      runId, questionNumber: entries.length + 1,
     }
     try {
       const { id, ...data } = attempt
@@ -105,13 +110,14 @@ export function Practice({ setup, journal, onClose }: { setup: Setup; journal: J
     const wrong = all.filter(e => e.attempt.outcome === 'wrong').length
     const run: Run = {
       id: runId, trainer: trainer.id, mode, at: Date.now(),
-      score: correct - (rules.penalize ? wrong : 0), correct, wrong, skipped: all.length - correct - wrong,
+      score: correct - (rules.penalize ? wrong : 0), correct, wrong, skipped: all.length - correct - wrong, penalize: rules.penalize,
     }
     const { id, ...data } = run
     try {
       journal.store({ id, type: 'run', data })
       setFinished(run)
       setIssue('')
+      onComplete()
     } catch {
       setIssue('The set summary could not be saved. Free some browser storage and try again.')
     }
@@ -161,7 +167,10 @@ export function Practice({ setup, journal, onClose }: { setup: Setup; journal: J
     if (!entry) return
     const all = [...entries, entry]
     setEntries(all)
-    if (rules.feedback) setFeedback(entry)
+    if (rules.count !== undefined && all.length >= rules.count) {
+      if (rules.feedback) setFeedback(entry)
+      finish(all)
+    } else if (rules.feedback) setFeedback(entry)
     else advance(all)
   }
 
@@ -195,29 +204,42 @@ export function Practice({ setup, journal, onClose }: { setup: Setup; journal: J
 
   const modeLabel = trainer.modes.find(item => item.id === mode)?.label
   if (finished) {
-    const avg = entries.reduce((sum, e) => sum + e.attempt.elapsedMs, 0) / entries.length
-    const answered = finished.correct + finished.wrong
-    const rows = categoryStats(entries.map(e => e.attempt), trainer.categories).filter(row => row.seen)
+    const excluded = history.excluded.has(finished.id)
+    const includedEntries = entries.filter(entry => !history.excluded.has(entry.attempt.id))
+    const run = history.runs.find(item => item.id === finished.id) ?? finished
+    const avg = includedEntries.reduce((sum, e) => sum + e.attempt.elapsedMs, 0) / includedEntries.length
+    const answered = run.correct + run.wrong
+    const rows = categoryStats(includedEntries.map(e => e.attempt), trainer.categories).filter(row => row.seen)
     return <section className="screen practice-width">
-      <div className="screen-title"><div><p className="eyebrow">{modeLabel}</p><h1>Set complete</h1></div></div>
-      <div className="result-grid">
-        <div><span>Score</span><strong>{finished.score}</strong></div>
-        <div><span>Accuracy</span><strong>{answered ? Math.round(finished.correct / answered * 100) + '%' : '—'}</strong></div>
-        <div><span>Avg. time</span><strong>{secondsLabel(avg)}</strong></div>
-        <div><span>Skipped</span><strong>{finished.skipped}</strong></div>
+      <div className="screen-title"><div><p className="eyebrow">{modeLabel}</p><h1 ref={finishRef} tabIndex={-1}>Set complete</h1></div></div>
+      <div className="result-actions">
+        <button className="primary" onClick={onClose}>Back to trainer</button>
+        <button className="secondary" onClick={onStats}>View statistics</button>
+        <HistoryButton journal={journal} id={finished.id} excluded={excluded} label="set" />
       </div>
-      <section className="panel"><h2>Time by category</h2><div className="table-wrap"><table><thead><tr><th>Category</th><th>Questions</th><th>Avg. time</th></tr></thead>
+      {excluded ? <p className="muted" role="status">This set is excluded from your statistics.</p> : <div className="result-grid">
+        <div><span>Score</span><strong>{run.score}</strong></div>
+        <div><span>Accuracy</span><strong>{answered ? Math.round(run.correct / answered * 100) + '%' : '—'}</strong></div>
+        <div><span>Avg. time</span><strong>{includedEntries.length ? secondsLabel(avg) : '—'}</strong></div>
+        <div><span>Skipped</span><strong>{run.skipped}</strong></div>
+      </div>}
+      {!excluded && rows.length > 0 && <section className="panel"><h2>Time by category</h2><div className="table-wrap"><table><thead><tr><th>Category</th><th>Questions</th><th>Avg. time</th></tr></thead>
         <tbody>{rows.map(row => <tr key={row.category}><td>{row.category}</td><td>{row.seen}</td><td>{secondsLabel(row.averageMs!)}</td></tr>)}</tbody>
-      </table></div></section>
-      <section className="panel review"><h2>Mistakes and skips</h2>
-        {entries.every(e => e.attempt.outcome === 'correct') && <p className="muted">All questions answered correctly.</p>}
-        {entries.map((entry, index) => entry.attempt.outcome === 'correct' ? null : <div className="review-row" key={entry.attempt.id}>
-          <p><span className="muted">{index + 1}. </span>{entry.question.prompt}</p>
-          <p className="muted">{entry.input ? `Your answer: ${entry.input}` : 'Skipped'} <span className="correct-answer"> · Correct answer: {entry.question.answer.toString()}</span></p>
-          <p className="muted">{entry.question.explanation}</p>
-        </div>)}
+      </table></div></section>}
+      <section className="panel review"><h2>Review questions</h2>
+        {entries.map((entry, index) => {
+          const attemptExcluded = history.excluded.has(entry.attempt.id)
+          const outcome = entry.attempt.outcome === 'correct' ? 'Correct' : entry.attempt.outcome === 'wrong' ? 'Incorrect' : 'Skipped'
+          const finalFeedback = rules.feedback && index === entries.length - 1
+          return <details className="review-row" key={entry.attempt.id} open={entry.attempt.outcome !== 'correct' || finalFeedback ? true : undefined}>
+            <summary>Question {index + 1} · {outcome}{attemptExcluded ? ' · Excluded' : ''}</summary>
+            <QuestionPrompt question={entry.question} />
+            <p className="muted">{entry.input ? `Your answer: ${entry.input} · ` : ''}<span className="correct-answer">Correct answer: {entry.question.answer.toString()}</span></p>
+            <p className="muted">{entry.question.explanation}</p>
+            {!excluded && <HistoryButton journal={journal} id={entry.attempt.id} excluded={attemptExcluded} label="attempt" />}
+          </details>
+        })}
       </section>
-      <button className="primary" ref={finishRef} onClick={onClose}>Back to trainer</button>
     </section>
   }
 
@@ -231,7 +253,7 @@ export function Practice({ setup, journal, onClose }: { setup: Setup; journal: J
     {rules.count && <progress value={entries.length} max={rules.count} aria-label="Questions completed" />}
     <div className="panel problem">
       {question ? <>
-        <p id="question-prompt" className={question.presentation ?? 'prompt'}>{question.prompt}</p>
+        <QuestionPrompt id="question-prompt" question={question} />
         <form onSubmit={event => { event.preventDefault(); submit() }}>
           {question.choices && <div className="choices" aria-label="Answer choices">{question.choices.map((choice, index) =>
             <button key={choice} type="button" className={answer === String(index + 1) ? 'choice selected' : 'choice'}

@@ -93,3 +93,18 @@ test('exact enumeration handles weighted early stops and urns without replacemen
   assert.equal(structuralHash({ ...spec, query: { kind: 'probability', event: all } }),
     structuralHash({ ...spec, query: { kind: 'probability', event: { ...all, parts: [short, ones] } } }))
 })
+
+test('question layout preserves mixed Boolean nesting without bracket notation', async () => {
+  const { formatEvent } = await import('./events')
+  const experiment: Spec['experiment'] = {
+    kind: 'dice', atoms: [{ value: 1, group: 1, weight: 1 }, { value: 2, group: 2, weight: 1 }], length: 2, replace: true,
+  }
+  const leaf: Event = { kind: 'test', metric: { kind: 'sum' }, compare: 'even', value: 0 }
+  const different: Event = { kind: 'test', metric: { kind: 'sum' }, compare: 'eq', value: 3 }
+  const event: Event = { kind: 'not', part: { kind: 'or', parts: [leaf, { kind: 'and', parts: [different, leaf] }] } }
+  const layout = formatEvent(event, experiment, seeded(31337))
+  assert.equal(layout.items?.[0].text, 'At least one of the following holds')
+  assert.equal(layout.items?.[0].items?.[1].text, 'All of the following hold')
+  assert.equal(layout.items?.[0].items?.[1].items?.length, 2)
+  assert.doesNotMatch(layout.text, /\[|\]/)
+})

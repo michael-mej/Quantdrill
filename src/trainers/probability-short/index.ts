@@ -1,7 +1,7 @@
 import { integer, pick, seeded, type Random } from '../../core/random'
 import { ONE, Rational, ZERO } from '../../core/rational'
-import type { GenerationContext, Trainer } from '../../core/trainer'
-import { describeEvent, describeMetric, eventKey, sampleAtom, sampleMetric, type Event } from './events'
+import type { GenerationContext, PromptCondition, Trainer } from '../../core/trainer'
+import { describeMetric, eventKey, formatEvent, sampleAtom, sampleMetric, type Event } from './events'
 import { describeExperiment, kinds, makeExperiment, type Kind } from './experiment'
 import { enumerate, simulate, type Query, type Solution, type Spec } from './solver'
 
@@ -146,7 +146,7 @@ function explain(spec: Spec, result: Solution): string {
   if (query.kind === 'count') return `Exactly ${answer} of the ${eligible} ordered outcomes satisfy the event.`
   if (query.kind === 'expectation') return `Multiply each possible value by its probability${given ? ' within the given event' : ''} and add: ${weightedValue}/${eligible} = ${answer}.`
   if (!given && query.event.kind === 'before' && e.kind === 'seating') return 'The two people are equally likely to appear in either relative order, so the probability is 1/2.'
-  if (query.event.kind === 'not') return `Find the chance of the event inside the brackets, then subtract from 1: 1 − ${eligible - weightedValue}/${eligible} = ${answer}.`
+  if (query.event.kind === 'not') return `Subtract the chance that the condition holds from 1. That gives 1 − ${eligible - weightedValue}/${eligible} = ${answer}.`
   if (query.event.kind === 'or') return `Count outcomes that satisfy either condition once, including the overlap: ${weightedValue}/${eligible} = ${answer}.`
   if (given) return `Restrict to outcomes satisfying the condition, then divide the joint weight by the condition’s weight: ${weightedValue}/${eligible} = ${answer}.`
   if (!e.stop && (!e.replace || e.atoms.every(a => a.weight === 1))) {
@@ -159,12 +159,15 @@ function generate(context: GenerationContext) {
   const { spec, solution, categories, structure } = generateSpec(context)
   const { random } = context
   const { experiment, given, query } = spec
-  const condition = given ? ` Given that [${describeEvent(given, experiment, random)}],` : ''
+  const condition = given && formatEvent(given, experiment, random)
+  const event = query.kind === 'expectation' ? undefined : formatEvent(query.event, experiment, random)
+  const setup = describeExperiment(experiment, random)
   const ask = query.kind === 'expectation'
-    ? `what is the expected value of ${describeMetric(query.metric, experiment, random)}?`
+    ? `What is the expected value of ${describeMetric(query.metric, experiment, random)}?`
     : query.kind === 'count'
-      ? `how many ordered outcomes satisfy this condition: ${describeEvent(query.event, experiment, random)}?`
-      : `${pick(random, ['what is the probability that', 'what is the chance that'])} ${describeEvent(query.event, experiment, random)}?`
+      ? 'How many ordered outcomes satisfy this event?'
+      : pick(random, ['What is the probability of this event?', 'What is the chance of this event?'])
+  const asText = (node: PromptCondition): string => [node.text, ...(node.items?.map(asText) ?? [])].join('\n')
   if (import.meta.env?.DEV) {
     const sample = simulate(spec, seeded(parseInt(structure.slice(0, 8), 16)), 800)
     const exact = Number(solution.answer.n) / Number(solution.answer.d)
@@ -173,7 +176,8 @@ function generate(context: GenerationContext) {
     }
   }
   return {
-    prompt: `${describeExperiment(experiment, random)}${condition || ' '}${condition ? ` ${ask}` : ask[0].toUpperCase() + ask.slice(1)}`,
+    prompt: [setup, condition && `Given\n${asText(condition)}`, ask, event && asText(event)].filter(Boolean).join('\n'),
+    layout: { setup, given: condition, ask, event },
     answer: solution.answer,
     explanation: explain(spec, solution),
     categories, structure,

@@ -8,6 +8,8 @@ export interface Attempt {
   elapsedMs: number
   outcome: Outcome
   categories: string[]
+  runId?: string
+  questionNumber?: number
 }
 
 export interface Run {
@@ -19,17 +21,28 @@ export interface Run {
   correct: number
   wrong: number
   skipped: number
+  penalize?: boolean
+}
+
+interface HistoryChange {
+  target: string
+  included: boolean
+  at: number
 }
 
 export type RecordEntry =
   | { id: string; type: 'attempt'; data: Omit<Attempt, 'id'> }
   | { id: string; type: 'run'; data: Omit<Run, 'id'> }
   | { id: string; type: 'seen' }
+  | { id: string; type: 'visibility'; data: HistoryChange }
 
 export interface History {
   attempts: Attempt[]
   runs: Run[]
   seen: Set<string>
+  allAttempts: Attempt[]
+  allRuns: Run[]
+  excluded: ReadonlySet<string>
 }
 
 const base = 'qd:'
@@ -40,21 +53,38 @@ const hash = /^[0-9a-f]{32}$/
 
 export function encode(record: RecordEntry): string {
   if (record.type === 'seen') return 's'
+  if (record.type === 'visibility') {
+    const { target, included, at } = record.data
+    // Older clients ignore this history event because it has an empty trainer ID.
+    return 'r' + JSON.stringify(['', '', at.toString(36), compactId(target), included])
+  }
   const d = record.data
   const common = [d.trainer, d.mode, d.at.toString(36)]
-  return record.type === 'attempt'
-    ? 'a' + JSON.stringify([...common, record.data.elapsedMs.toString(36), outcomes.indexOf(record.data.outcome), record.data.categories])
-    : 'r' + JSON.stringify([...common, record.data.score, record.data.correct, record.data.wrong, record.data.skipped])
+  if (record.type === 'attempt') {
+    const { elapsedMs, outcome, categories, runId, questionNumber } = record.data
+    const association = runId ? [compactId(runId), questionNumber] : []
+    return 'a' + JSON.stringify([...common, elapsedMs.toString(36), outcomes.indexOf(outcome), categories, ...association])
+  }
+  const { score, correct, wrong, skipped, penalize } = record.data
+  return 'r' + JSON.stringify([...common, score, correct, wrong, skipped, penalize])
 }
 
 export function decode(id: string, value: string): RecordEntry {
   if (value === 's') return { id, type: 'seen' }
-  const [trainer, mode, date, a, b, c, d] = JSON.parse(value.slice(1))
+  const [trainer, mode, date, a, b, c, d, e] = JSON.parse(value.slice(1))
   const at = parseInt(date, 36)
   if (value[0] === 'a') return {
-    id, type: 'attempt', data: { trainer, mode, at, elapsedMs: parseInt(a, 36), outcome: outcomes[b], categories: c },
+    id, type: 'attempt', data: {
+      trainer, mode, at, elapsedMs: parseInt(a, 36), outcome: outcomes[b], categories: c,
+      runId: d ? expandId(d, false) : undefined, questionNumber: e ?? undefined,
+    },
   }
-  if (value[0] === 'r') return { id, type: 'run', data: { trainer, mode, at, score: a, correct: b, wrong: c, skipped: d } }
+  if (value[0] === 'r' && trainer === '') {
+    return { id, type: 'visibility', data: { target: expandId(a, false), included: b, at } }
+  }
+  if (value[0] === 'r') return {
+    id, type: 'run', data: { trainer, mode, at, score: a, correct: b, wrong: c, skipped: d, penalize: e ?? undefined },
+  }
   throw new Error('Unknown QuantDrill history record')
 }
 
@@ -78,7 +108,8 @@ function prefix(scope: string): string {
 export class Journal {
   private entries = new Map<string, { value: string; pending: boolean }>()
   private listeners = new Set<() => void>()
-  private history: History = { attempts: [], runs: [], seen: new Set() }
+  private history = { attempts: [] as Attempt[], runs: [] as Run[], seen: new Set<string>() }
+  private changes = new Map<string, HistoryChange & { id: string }>()
   private snapshot?: History
   private readonly starts: string
 
@@ -93,7 +124,13 @@ export class Journal {
   private append(record: RecordEntry) {
     if (record.type === 'seen') this.history.seen.add(record.id)
     else if (record.type === 'run') this.history.runs.push({ ...record.data, id: record.id })
-    else this.history.attempts.push({ ...record.data, id: record.id })
+    else if (record.type === 'attempt') this.history.attempts.push({ ...record.data, id: record.id })
+    else {
+      const previous = this.changes.get(record.data.target)
+      if (!previous || previous.at < record.data.at || (previous.at === record.data.at && previous.id < record.id)) {
+        this.changes.set(record.data.target, { ...record.data, id: record.id })
+      }
+    }
   }
 
   private readKey(key: string): boolean {
@@ -126,6 +163,13 @@ export class Journal {
     const key = this.starts + compactId(record.id)
     if (!this.storage.getItem(key)) this.storage.setItem(key, '+' + value)
     if (this.readKey(key)) this.notify()
+  }
+
+  setIncluded(target: string, included: boolean) {
+    const previous = this.changes.get(target)
+    if ((previous?.included ?? true) === included) return
+    const at = Math.max(Date.now(), (previous?.at ?? 0) + 1)
+    this.store({ id: crypto.randomUUID(), type: 'visibility', data: { target, included, at } })
   }
 
   importGuest(from: Journal) {
@@ -170,7 +214,32 @@ export class Journal {
     return () => { this.listeners.delete(listener) }
   }
 
-  getHistory = () => this.snapshot ??= {
-    attempts: [...this.history.attempts], runs: [...this.history.runs], seen: this.history.seen,
+  getHistory = (): History => {
+    if (this.snapshot) return this.snapshot
+    const excluded = new Set([...this.changes.values()].filter(change => !change.included).map(change => change.target))
+    const attempts: Attempt[] = []
+    const deductions = new Map<string, Record<Outcome, number>>()
+    for (const attempt of this.history.attempts) {
+      if (attempt.runId && excluded.has(attempt.runId)) continue
+      if (!excluded.has(attempt.id)) {
+        attempts.push(attempt)
+      } else if (attempt.runId) {
+        const counts = deductions.get(attempt.runId) ?? { correct: 0, wrong: 0, skip: 0 }
+        counts[attempt.outcome]++
+        deductions.set(attempt.runId, counts)
+      }
+    }
+    const runs = this.history.runs.filter(run => !excluded.has(run.id)).map(run => {
+      const counts = deductions.get(run.id)
+      if (!counts) return run
+      const correct = Math.max(0, run.correct - counts.correct)
+      const wrong = Math.max(0, run.wrong - counts.wrong)
+      const skipped = Math.max(0, run.skipped - counts.skip)
+      return { ...run, correct, wrong, skipped, score: correct - (run.penalize ? wrong : 0) }
+    })
+    return this.snapshot = {
+      attempts, runs, excluded, seen: this.history.seen,
+      allAttempts: [...this.history.attempts], allRuns: [...this.history.runs],
+    }
   }
 }

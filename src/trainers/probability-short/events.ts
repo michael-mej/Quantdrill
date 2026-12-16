@@ -1,4 +1,5 @@
 import { integer, pick, shuffle, type Random } from '../../core/random'
+import type { PromptCondition } from '../../core/trainer'
 import { colors, people, suits, type Atom, type Experiment } from './experiment'
 
 type Axis = 'value' | 'group'
@@ -204,7 +205,7 @@ export function describeMetric(metric: Metric, e: Experiment, r: Random): string
   }
 }
 
-export function describeEvent(event: Event, e: Experiment, r: Random): string {
+function describeEvent(event: Exclude<Event, { kind: 'and' | 'or' | 'not' }>, e: Experiment, r: Random): string {
   switch (event.kind) {
     case 'test': {
       const metric = describeMetric(event.metric, e, r)
@@ -243,8 +244,20 @@ export function describeEvent(event: Event, e: Experiment, r: Random): string {
         `the first result of either type (${a} or ${b}) is ${a}, with at least one of the two types appearing`
     }
     case 'adjacent': return `${people[event.a]} and ${people[event.b]} sit next to each other`
-    case 'and':
-    case 'or': return event.parts.map(part => `[${describeEvent(part, e, r)}]`).join(event.kind === 'and' ? ' and ' : ' or ') + (event.kind === 'or' ? ' (or both)' : '')
-    case 'not': return `it is false that [${describeEvent(event.part, e, r)}]`
   }
+}
+
+export function formatEvent(event: Event, experiment: Experiment, random: Random): PromptCondition {
+  if (event.kind === 'not') {
+    return { text: 'The condition below does not hold', items: [formatEvent(event.part, experiment, random)] }
+  }
+  if ('parts' in event) {
+    const collect = (part: Event): Event[] => part.kind === event.kind ? part.parts.flatMap(collect) : [part]
+    return {
+      text: event.kind === 'and' ? 'All of the following hold' : 'At least one of the following holds',
+      items: event.parts.flatMap(collect).map(part => formatEvent(part, experiment, random)),
+    }
+  }
+  const description = describeEvent(event, experiment, random)
+  return { text: description[0].toUpperCase() + description.slice(1) }
 }
