@@ -37,7 +37,12 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
   if (request.mode === 'navigate' && request.url.startsWith(self.registration.scope)) {
-    event.respondWith(caches.open(name).then(cache => cache.match(home)).then(cached => cached || fetch(request)));
+    event.respondWith((async () => {
+      const response = await fetch(request, { cache: 'no-cache' }).catch(() => undefined);
+      if (response && response.status < 500) return response;
+      const cached = await caches.open(name).then(cache => cache.match(home));
+      return cached || response || Response.error();
+    })());
   } else if (assets.has(request.url)) {
     // Static build assets are identical for every request header combination.
     event.respondWith(caches.open(name).then(cache => cache.match(request.url, { ignoreVary: true })).then(cached => cached || fetch(request)));
