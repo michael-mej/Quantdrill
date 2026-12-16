@@ -66,40 +66,37 @@ test('journal imports guest records, deduplicates server rows and keeps accounts
   assert.ok(reloaded.getHistory().seen.has(seen))
 })
 
-test('history edits change scores, survive sync and restore in any delivery order', () => {
-  const journal = new Journal(guest, memoryStorage())
+test('permanent set deletion purges linked records and blocks stale uploads in either order', () => {
+  const storage = memoryStorage()
+  const journal = new Journal(guest, storage)
   const runId = crypto.randomUUID()
-  const first = crypto.randomUUID()
-  const second = crypto.randomUUID()
-  const legacy = crypto.randomUUID()
-  const runData = { trainer: 'arithmetic', mode: 'set', at: 4000, score: 0, correct: 1, wrong: 1, skipped: 0, penalize: true }
+  const attemptId = crypto.randomUUID()
+  const legacyId = crypto.randomUUID()
+  const runData = { trainer: 'probability-short', mode: '7', at: 4000, score: 1, correct: 1, wrong: 0, skipped: 0, difficulty: 'hard', timedOut: true } as const
   journal.store({ id: runId, type: 'run', data: runData })
-  for (const [id, outcome, questionNumber] of [[first, 'wrong', 1], [second, 'correct', 2]] as const) {
-    journal.store({ id, type: 'attempt', data: {
-      trainer: 'arithmetic', mode: 'set', at: 1000, elapsedMs: 800, outcome,
-      categories: ['Addition'], runId, questionNumber,
-    } })
-  }
-  journal.store({ id: legacy, type: 'attempt', data: {
-    trainer: 'arithmetic', mode: 'set', at: 900, elapsedMs: 800, outcome: 'skip', categories: ['Division'],
+  const attemptData = {
+    trainer: runData.trainer, mode: runData.mode, at: 1000, elapsedMs: 800, outcome: 'correct',
+    categories: ['Dice'], runId, questionNumber: 1, difficulty: 'medium',
+  } as const
+  journal.store({ id: attemptId, type: 'attempt', data: { ...attemptData, categories: ['Dice'] } })
+  journal.store({ id: legacyId, type: 'attempt', data: {
+    trainer: 'probability-short', mode: 'free', at: 900, elapsedMs: 800, outcome: 'skip', categories: ['Dice'],
   } })
-  journal.setIncluded(first, false)
-  assert.equal(journal.getHistory().runs[0].score, 1)
-  assert.deepEqual(journal.getHistory().attempts.map(item => item.id), [second, legacy])
-  journal.setIncluded(runId, false)
+  const beforeDeletion = journal.pending()
+  assert.equal(journal.getHistory().attempts[0].difficulty, 'medium')
+  assert.equal(journal.getHistory().runs[0].difficulty, 'hard')
+  journal.deleteSet(runId)
   assert.equal(journal.getHistory().runs.length, 0)
-  assert.deepEqual(journal.getHistory().attempts.map(item => item.id), [legacy])
-  journal.setIncluded(runId, true)
-  assert.equal(journal.getHistory().runs[0].score, 1)
-  assert.ok(journal.getHistory().excluded.has(first))
-  journal.setIncluded(first, true)
-  assert.equal(journal.getHistory().runs[0].score, 0)
-
-  const secondDevice = new Journal('second', memoryStorage())
-  secondDevice.merge([...journal.pending()].reverse())
-  assert.deepEqual(secondDevice.getHistory().runs, journal.getHistory().runs)
-  assert.equal(secondDevice.getHistory().attempts.length, 3)
-  assert.equal(secondDevice.getHistory().allAttempts.find(attempt => attempt.id === first)?.questionNumber, 1)
-  assert.equal(secondDevice.getHistory().allAttempts.find(attempt => attempt.id === legacy)?.runId, undefined)
-  assert.equal(secondDevice.getHistory().excluded.size, 0)
+  assert.deepEqual(journal.getHistory().attempts.map(attempt => attempt.id), [legacyId])
+  assert.equal(storage.length, 2)
+  const deleted = journal.pending().find(row => row.value.startsWith('r["","delete",'))!
+  for (const incoming of [[...beforeDeletion, deleted], [deleted, ...beforeDeletion]]) {
+    const deviceStorage = memoryStorage()
+    new Journal('another-device', deviceStorage).merge(incoming)
+    const device = new Journal('another-device', deviceStorage)
+    device.merge(beforeDeletion)
+    assert.equal(device.getHistory().allRuns.length, 0)
+    assert.deepEqual(device.getHistory().attempts.map(attempt => attempt.id), [legacyId])
+    assert.equal(deviceStorage.length, 2)
+  }
 })

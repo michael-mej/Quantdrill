@@ -1,3 +1,5 @@
+import { difficulties, type Difficulty } from './rating'
+
 export type Outcome = 'correct' | 'wrong' | 'skip'
 
 export interface Attempt {
@@ -10,6 +12,7 @@ export interface Attempt {
   categories: string[]
   runId?: string
   questionNumber?: number
+  difficulty?: Difficulty
 }
 
 export interface Run {
@@ -22,6 +25,10 @@ export interface Run {
   wrong: number
   skipped: number
   penalize?: boolean
+  questionLimit?: number
+  difficulty?: Difficulty
+  timedOut?: boolean
+  interrupted?: boolean
 }
 
 interface HistoryChange {
@@ -35,14 +42,13 @@ export type RecordEntry =
   | { id: string; type: 'run'; data: Omit<Run, 'id'> }
   | { id: string; type: 'seen' }
   | { id: string; type: 'visibility'; data: HistoryChange }
+  | { id: string; type: 'deletion'; runId: string }
 
 export interface History {
   attempts: Attempt[]
   runs: Run[]
   seen: Set<string>
-  allAttempts: Attempt[]
   allRuns: Run[]
-  excluded: ReadonlySet<string>
 }
 
 const base = 'qd:'
@@ -51,8 +57,13 @@ const outcomes: Outcome[] = ['wrong', 'correct', 'skip']
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const hash = /^[0-9a-f]{32}$/
 
+function difficultyCode(difficulty?: Difficulty): number | undefined {
+  return difficulty ? difficulties.findIndex(level => level.id === difficulty) : undefined
+}
+
 export function encode(record: RecordEntry): string {
   if (record.type === 'seen') return 's'
+  if (record.type === 'deletion') return 'r' + JSON.stringify(['', 'delete', '', compactId(record.runId), record.runId])
   if (record.type === 'visibility') {
     const { target, included, at } = record.data
     // Older clients ignore this history event because it has an empty trainer ID.
@@ -62,28 +73,33 @@ export function encode(record: RecordEntry): string {
   const common = [d.trainer, d.mode, d.at.toString(36)]
   if (record.type === 'attempt') {
     const { elapsedMs, outcome, categories, runId, questionNumber } = record.data
-    const association = runId ? [compactId(runId), questionNumber] : []
+    const association = runId || record.data.difficulty ? [runId && compactId(runId), questionNumber, difficultyCode(record.data.difficulty)] : []
     return 'a' + JSON.stringify([...common, elapsedMs.toString(36), outcomes.indexOf(outcome), categories, ...association])
   }
-  const { score, correct, wrong, skipped, penalize } = record.data
-  return 'r' + JSON.stringify([...common, score, correct, wrong, skipped, penalize])
+  const { score, correct, wrong, skipped, penalize, questionLimit, difficulty, timedOut } = record.data
+  return 'r' + JSON.stringify([...common, score, correct, wrong, skipped, penalize, questionLimit, difficultyCode(difficulty), timedOut])
 }
 
 export function decode(id: string, value: string): RecordEntry {
   if (value === 's') return { id, type: 'seen' }
-  const [trainer, mode, date, a, b, c, d, e] = JSON.parse(value.slice(1))
+  const [trainer, mode, date, a, b, c, d, e, f, g, h] = JSON.parse(value.slice(1))
   const at = parseInt(date, 36)
   if (value[0] === 'a') return {
     id, type: 'attempt', data: {
       trainer, mode, at, elapsedMs: parseInt(a, 36), outcome: outcomes[b], categories: c,
       runId: d ? expandId(d, false) : undefined, questionNumber: e ?? undefined,
+      difficulty: typeof f === 'number' ? difficulties[f]?.id : undefined,
     },
   }
   if (value[0] === 'r' && trainer === '') {
+    if (mode === 'delete' && typeof b === 'string' && uuid.test(b) && a === compactId(b)) return { id, type: 'deletion', runId: b }
     return { id, type: 'visibility', data: { target: expandId(a, false), included: b, at } }
   }
   if (value[0] === 'r') return {
-    id, type: 'run', data: { trainer, mode, at, score: a, correct: b, wrong: c, skipped: d, penalize: e ?? undefined },
+    id, type: 'run', data: {
+      trainer, mode, at, score: a, correct: b, wrong: c, skipped: d, penalize: e ?? undefined,
+      questionLimit: f ?? undefined, difficulty: typeof g === 'number' ? difficulties[g]?.id : undefined, timedOut: h ?? undefined,
+    },
   }
   throw new Error('Unknown QuantDrill history record')
 }
@@ -110,13 +126,14 @@ export class Journal {
   private listeners = new Set<() => void>()
   private history = { attempts: [] as Attempt[], runs: [] as Run[], seen: new Set<string>() }
   private changes = new Map<string, HistoryChange & { id: string }>()
+  private deleted = new Set<string>()
   private snapshot?: History
   private readonly starts: string
 
   constructor(readonly scope: string, private readonly storage: Storage = localStorage) {
     this.starts = prefix(scope)
-    for (let i = 0; i < storage.length; i++) {
-      const key = storage.key(i)
+    const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i))
+    for (const key of keys) {
       if (key?.startsWith(this.starts)) this.readKey(key)
     }
   }
@@ -125,12 +142,34 @@ export class Journal {
     if (record.type === 'seen') this.history.seen.add(record.id)
     else if (record.type === 'run') this.history.runs.push({ ...record.data, id: record.id })
     else if (record.type === 'attempt') this.history.attempts.push({ ...record.data, id: record.id })
-    else {
+    else if (record.type === 'deletion') {
+      this.deleted.add(record.runId)
+      this.purgeSet(record.runId)
+    } else {
       const previous = this.changes.get(record.data.target)
       if (!previous || previous.at < record.data.at || (previous.at === record.data.at && previous.id < record.id)) {
         this.changes.set(record.data.target, { ...record.data, id: record.id })
       }
     }
+  }
+
+  private purgeSet(runId: string) {
+    const ids = new Set([runId])
+    this.history.runs = this.history.runs.filter(run => run.id !== runId)
+    this.history.attempts = this.history.attempts.filter(attempt => {
+      if (attempt.runId !== runId) return true
+      ids.add(attempt.id)
+      return false
+    })
+    for (const id of ids) {
+      this.entries.delete(id)
+      this.storage.removeItem(this.starts + compactId(id))
+    }
+  }
+
+  private wasDeleted(record: RecordEntry): boolean {
+    if (record.type === 'run') return this.deleted.has(record.id)
+    return record.type === 'attempt' && Boolean(record.data.runId && this.deleted.has(record.data.runId))
   }
 
   private readKey(key: string): boolean {
@@ -140,7 +179,14 @@ export class Journal {
       const value = raw.slice(1)
       const id = expandId(key.slice(this.starts.length), value === 's')
       const old = this.entries.get(id)
-      if (!old) this.append(decode(id, value))
+      if (!old) {
+        const record = decode(id, value)
+        if (this.wasDeleted(record)) {
+          this.storage.removeItem(key)
+          return false
+        }
+        this.append(record)
+      }
       this.entries.set(id, { value, pending: raw[0] === '+' })
       return !old
     } catch {
@@ -158,18 +204,20 @@ export class Journal {
   }
 
   store(record: RecordEntry) {
-    if (this.entries.has(record.id)) return
+    if (this.entries.has(record.id) || this.wasDeleted(record)) return
     const value = encode(record)
     const key = this.starts + compactId(record.id)
     if (!this.storage.getItem(key)) this.storage.setItem(key, '+' + value)
     if (this.readKey(key)) this.notify()
   }
 
-  setIncluded(target: string, included: boolean) {
-    const previous = this.changes.get(target)
-    if ((previous?.included ?? true) === included) return
-    const at = Math.max(Date.now(), (previous?.at ?? 0) + 1)
-    this.store({ id: crypto.randomUUID(), type: 'visibility', data: { target, included, at } })
+  deleteSet(runId: string) {
+    if (this.deleted.has(runId)) return
+    this.store({ id: crypto.randomUUID(), type: 'deletion', runId })
+  }
+
+  hasDeletedSets() {
+    return this.deleted.size > 0
   }
 
   importGuest(from: Journal) {
@@ -199,7 +247,7 @@ export class Journal {
     try {
       for (const { id, value } of rows) {
         if (this.entries.has(id)) continue
-        decode(id, value)
+        if (this.wasDeleted(decode(id, value))) continue
         const key = this.starts + compactId(id)
         if (!this.storage.getItem(key)) this.storage.setItem(key, '=' + value)
         changed = this.readKey(key) || changed
@@ -219,7 +267,20 @@ export class Journal {
     const excluded = new Set([...this.changes.values()].filter(change => !change.included).map(change => change.target))
     const attempts: Attempt[] = []
     const deductions = new Map<string, Record<Outcome, number>>()
+    const completed = new Set(this.history.runs.map(run => run.id))
+    const interrupted = new Map<string, Run>()
     for (const attempt of this.history.attempts) {
+      if (attempt.runId && !completed.has(attempt.runId)) {
+        const run = interrupted.get(attempt.runId) ?? {
+          id: attempt.runId, trainer: attempt.trainer, mode: attempt.mode, at: attempt.at,
+          correct: 0, wrong: 0, skipped: 0, score: 0, interrupted: true,
+        }
+        run.at = Math.max(run.at, attempt.at)
+        run.correct += Number(attempt.outcome === 'correct')
+        run.wrong += Number(attempt.outcome === 'wrong')
+        run.skipped += Number(attempt.outcome === 'skip')
+        interrupted.set(run.id, run)
+      }
       if (attempt.runId && excluded.has(attempt.runId)) continue
       if (!excluded.has(attempt.id)) {
         attempts.push(attempt)
@@ -238,8 +299,8 @@ export class Journal {
       return { ...run, correct, wrong, skipped, score: correct - (run.penalize ? wrong : 0) }
     })
     return this.snapshot = {
-      attempts, runs, excluded, seen: this.history.seen,
-      allAttempts: [...this.history.attempts], allRuns: [...this.history.runs],
+      attempts, runs, seen: this.history.seen,
+      allRuns: [...this.history.runs, ...interrupted.values()],
     }
   }
 }

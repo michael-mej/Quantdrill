@@ -17,7 +17,10 @@ export function Setup({ trainer, history, start }: { trainer: Trainer; history: 
   const key = `qd-settings:${trainer.id}`
   const [saved] = useState(() => savedSetup(key))
   const [mode, setMode] = useState(() => trainer.modes.find(item => item.id === saved.mode)?.id ?? trainer.modes[0].id)
-  const [overrides, setOverrides] = useState<Settings>(() => saved.overrides ?? {})
+  const [overrides, setOverrides] = useState<Settings>(() => ({
+    ...(saved.mode === 'adaptive' ? { targeting: 'adaptive' } : {}),
+    ...saved.overrides,
+  }))
   const fields = trainer.settings(mode)
   const settings = Object.fromEntries(fields.map(field => [field.key, overrides[field.key] ?? field.default]))
   const rules = trainer.rules(mode, settings)
@@ -39,7 +42,7 @@ export function Setup({ trainer, history, start }: { trainer: Trainer; history: 
         start({ trainer, mode, settings, rules })
       }}>
         <h2>Practice settings</h2>
-        {trainer.modes.length > 1 && <fieldset><legend>Mode</legend><div className="modes">
+        {trainer.modes.length > 1 && <fieldset><legend>{trainer.modeLabel ?? 'Mode'}</legend><div className="modes">
           {trainer.modes.map(item => <label key={item.id} className={mode === item.id ? 'mode selected' : 'mode'}>
             <input type="radio" name="mode" value={item.id} checked={mode === item.id} onChange={() => setMode(item.id)} />
             <span>{item.label}</span>
@@ -54,11 +57,11 @@ export function Setup({ trainer, history, start }: { trainer: Trainer; history: 
         </div>)}</div>
         <div className="setup-footer">
           <button className="primary" type="submit">Start practice <span aria-hidden="true">→</span></button>
-          <span className="muted">{rules.count && rules.seconds ? `${rules.count} questions · ${rules.seconds / 60} min` : 'Untimed practice'}</span>
+          <span className="muted">{[rules.count && `${rules.count} questions`, rules.seconds ? `${rules.seconds / 60} min` : 'Untimed practice'].filter(Boolean).join(' · ')}</span>
         </div>
       </form>
       <div className="stack">
-        <Recommendations rows={rows} />
+        <Recommendations rows={rows} rated={trainer.rated} />
         <section className="panel keys">
           <h2>Keyboard shortcuts</h2>
           <dl><div><dt>Submit or continue</dt><dd><kbd>Enter</kbd></dd></div>

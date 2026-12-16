@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { categoryStats } from '../core/stats'
-import type { Attempt, History, Journal, Run } from '../core/storage'
+import type { History, Journal, Run } from '../core/storage'
 import type { Trainer } from '../core/trainer'
 import { secondsLabel } from './Practice'
-import { HistoryButton } from './HistoryButton'
+import { DeleteSetButton } from './DeleteSetButton'
+import { difficulties, isDifficulty, timedAverages } from '../core/rating'
 
 const dateLabel = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -38,106 +39,98 @@ function Chart({ runs }: { runs: Run[] }) {
   </>
 }
 
-function Attempts({ attempts, journal, history }: { attempts: Attempt[]; journal: Journal; history: History }) {
-  const [limit, setLimit] = useState(20)
-  return <div className="history-attempts">
-    {attempts.slice(0, limit).map(attempt => {
-      const excluded = history.excluded.has(attempt.id)
-      const outcome = attempt.outcome === 'correct' ? 'Correct' : attempt.outcome === 'wrong' ? 'Incorrect' : 'Skipped'
-      return <div className="history-item" key={attempt.id}>
-        <div>
-          <strong>{attempt.questionNumber ? `Question ${attempt.questionNumber}` : fullDate.format(attempt.at)}</strong>
-          <p className="muted">{attempt.categories.join(' · ')} · {outcome} · {secondsLabel(attempt.elapsedMs)}{excluded ? ' · Excluded' : ''}</p>
-        </div>
-        <HistoryButton journal={journal} id={attempt.id} excluded={excluded} label="attempt" />
-      </div>
-    })}
-    {attempts.length > limit && <button className="ghost" onClick={() => setLimit(limit + 20)}>Show more attempts</button>}
-  </div>
-}
-
-function PracticeHistory({ runs, attempts, history, journal }: {
-  runs: Run[]; attempts: Attempt[]; history: History; journal: Journal
+function PracticeHistory({ runs, journal, trainer, history }: {
+  runs: Run[]; journal: Journal; trainer: Trainer; history: History
 }) {
   const [limit, setLimit] = useState(12)
-  const completed = new Set(runs.map(run => run.id))
-  const includedRuns = new Map(history.runs.map(run => [run.id, run]))
-  const byRun = new Map<string, Attempt[]>()
-  const unlinked: Attempt[] = []
-  for (const attempt of attempts) {
-    if (!attempt.runId || !completed.has(attempt.runId)) {
-      unlinked.push(attempt)
-      continue
-    }
-    const group = byRun.get(attempt.runId) ?? []
-    group.push(attempt)
-    byRun.set(attempt.runId, group)
-  }
+  const adjusted = new Map(history.runs.map(run => [run.id, run]))
   return <section className="panel practice-history">
-    <h2>Manage practice history</h2>
-    {runs.length === 0 && unlinked.length === 0 && <p className="muted">Practice history for this mode will appear here.</p>}
-    {runs.slice(0, limit).map(run => {
-      const excluded = history.excluded.has(run.id)
-      const summary = includedRuns.get(run.id) ?? run
-      const linked = byRun.get(run.id)
-      return <details key={run.id} className="history-set">
-        <summary>
+    <h2>Practice history</h2>
+    {runs.length === 0 && <p className="muted">Completed sets will appear here.</p>}
+    {runs.slice(0, limit).map(original => {
+      const run = adjusted.get(original.id) ?? original
+      const time = trainer.modes.find(mode => mode.id === run.mode)?.label
+      const level = difficulties.find(item => item.id === run.difficulty)?.label
+      const summary = trainer.rated || run.interrupted ? `${run.correct + run.wrong} answered · ${run.correct} correct` : `Score ${run.score}`
+      const status = run.interrupted ? 'Incomplete' : trainer.rated && time && !run.timedOut ? 'Ended early' : undefined
+      const details = [time ?? 'Earlier set', level, summary, status]
+      return <div className="history-item" key={run.id}>
+        <div>
           <strong>{fullDate.format(run.at)}</strong>
-          <span className="muted">Score {summary.score} · {summary.correct} correct · {summary.wrong} wrong · {summary.skipped} skipped{excluded ? ' · Excluded' : ''}</span>
-        </summary>
-        <div className="history-set-body">
-          <HistoryButton journal={journal} id={run.id} excluded={excluded} label="set" />
-          {linked && !excluded && <Attempts
-            attempts={[...linked].sort((a, b) => (a.questionNumber ?? 0) - (b.questionNumber ?? 0) || a.at - b.at)}
-            journal={journal} history={history} />}
-          {!linked && run.penalize === undefined && <p className="muted">Attempts recorded before set tracking are listed separately below.</p>}
+          <p className="muted">{details.filter(Boolean).join(' · ')}</p>
         </div>
-      </details>
+        <DeleteSetButton journal={journal} id={run.id} />
+      </div>
     })}
     {runs.length > limit && <button className="ghost" onClick={() => setLimit(limit + 12)}>Show more sets</button>}
-    {unlinked.length > 0 && <details className="history-set">
-      <summary>Attempts outside a completed set <span className="muted">({unlinked.length})</span></summary>
-      <Attempts attempts={unlinked.sort((a, b) => b.at - a.at)} history={history} journal={journal} />
-    </details>}
   </section>
 }
 
-export function Recommendations({ rows }: { rows: ReturnType<typeof categoryStats> }) {
-  const ranked = rows.filter(row => row.seen).slice(0, 5)
+export function Recommendations({ rows, rated }: { rows: ReturnType<typeof categoryStats>; rated?: boolean }) {
+  const ranked = rated
+    ? rows.filter(row => row.rating !== undefined).sort((a, b) => a.rating! - b.rating!).slice(0, 5)
+    : rows.filter(row => row.seen).slice(0, 5)
   return <section className="panel recommendations">
     <h2>Recommended to train</h2>
     {ranked.length ? <ol>{ranked.map(row => <li key={row.category}>
-      <span>{row.category}</span><span className="muted">{row.accuracy === undefined ? 'Skipped' : `${Math.round(row.accuracy * 100)}% correct`}</span>
+      <span>{row.category}</span><span className="muted">{rated ? `${row.rating}/100` : row.accuracy === undefined ? 'Skipped' : `${Math.round(row.accuracy * 100)}% correct`}</span>
     </li>)}</ol> : <p className="muted">Answer a few questions to see which categories need practice.</p>}
   </section>
 }
 
 export function Stats({ trainer, history, journal, initialMode }: { trainer: Trainer; history: History; journal: Journal; initialMode?: string }) {
   const [mode, setMode] = useState(initialMode ?? trainer.modes[0].id)
+  const [difficulty, setDifficulty] = useState('all')
+  const selectedDifficulty = isDifficulty(difficulty) ? difficulty : undefined
   const attempts = history.attempts.filter(a => a.trainer === trainer.id)
-  const rows = categoryStats(attempts.filter(a => a.mode === mode), trainer.categories)
-  const ranked = categoryStats(attempts, trainer.categories)
+  const rows = categoryStats(attempts, trainer.categories)
+  const runs = history.runs.filter(run => run.trainer === trainer.id)
+  const allRuns = history.allRuns.filter(run => run.trainer === trainer.id).sort((a, b) => b.at - a.at)
+  const chartRuns = runs.filter(run => run.mode === mode && (!selectedDifficulty || run.difficulty === selectedDifficulty))
   return <section className="screen">
-    <div className="screen-title"><div><p className="eyebrow">{trainer.name}</p><h1>Statistics</h1></div>
-      <div className="field"><label htmlFor="stats-mode">Mode</label><select id="stats-mode" value={mode} onChange={e => setMode(e.target.value)}>
-        {trainer.modes.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
-      </select></div>
-    </div>
-    <section className="panel"><h2>Score history</h2><Chart runs={history.runs.filter(run => run.trainer === trainer.id && run.mode === mode)} /></section>
-    <PracticeHistory key={mode} history={history} journal={journal}
-      runs={history.allRuns.filter(run => run.trainer === trainer.id && run.mode === mode).sort((a, b) => b.at - a.at)}
-      attempts={history.allAttempts.filter(attempt => attempt.trainer === trainer.id && attempt.mode === mode)} />
+    <div className="screen-title"><div><p className="eyebrow">{trainer.name}</p><h1>Statistics</h1></div></div>
+    {trainer.rated && <section className="panel scoreboards">
+      <div className="section-heading">
+        <div><h2>Timed scoreboards</h2><p className="muted">Averages from sets that ran for the full time.</p></div>
+        <div className="field"><label htmlFor="stats-difficulty">Difficulty</label>
+          <select id="stats-difficulty" value={difficulty} onChange={event => setDifficulty(event.target.value)}>
+            <option value="all">All difficulties</option>
+            {difficulties.map(level => <option key={level.id} value={level.id}>{level.label}</option>)}
+          </select>
+        </div>
+      </div>
+      <div className="scoreboard-grid">
+        {timedAverages(runs, selectedDifficulty).map(item => <article className="scoreboard" key={item.id}>
+          <h3>{item.label}</h3>
+          <strong>{item.answered?.toFixed(1) ?? '—'}</strong>
+          <span>Average answered</span>
+          <p className="muted">{item.correct === undefined ? 'No completed timed sets' : `${item.correct.toFixed(1)} average correct · ${item.count} ${item.count === 1 ? 'set' : 'sets'}`}</p>
+        </article>)}
+      </div>
+    </section>}
+    <section className="panel">
+      <div className="section-heading"><h2>{trainer.rated ? 'Correct answers by set' : 'Score history'}</h2>
+        {trainer.modes.length > 1 && <div className="field"><label htmlFor="stats-mode">{trainer.modeLabel ?? 'Mode'}</label>
+          <select id="stats-mode" value={mode} onChange={event => setMode(event.target.value)}>
+            {trainer.modes.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+          </select>
+        </div>}
+      </div>
+      <Chart runs={chartRuns} />
+    </section>
     <div className="dashboard-grid">
       <section className="panel"><h2>Performance by category</h2>
-        <div className="table-wrap"><table>
-          <thead><tr><th>Category</th><th>Accuracy</th><th>Avg. time</th><th>Questions</th></tr></thead>
+        <div className="table-wrap"><table className="category-table">
+          <thead><tr><th>Category</th>{trainer.rated && <th aria-label="Skill / 100">Skill</th>}<th>Accuracy</th><th>Avg. time</th><th aria-label="Questions">Seen</th></tr></thead>
           <tbody>{rows.map(row => <tr key={row.category}>
-            <td>{row.category}</td><td>{row.accuracy === undefined ? '—' : `${Math.round(row.accuracy * 100)}%`}</td>
+            <td>{row.category}</td>{trainer.rated && <td className="category-rating">{row.rating ?? '—'}</td>}
+            <td>{row.accuracy === undefined ? '—' : `${Math.round(row.accuracy * 100)}%`}</td>
             <td>{row.averageMs === undefined ? '—' : secondsLabel(row.averageMs)}</td><td>{row.seen}</td>
           </tr>)}</tbody>
         </table></div>
       </section>
-      <Recommendations rows={ranked} />
+      <Recommendations rows={rows} rated={trainer.rated} />
     </div>
+    <PracticeHistory history={history} journal={journal} trainer={trainer} runs={allRuns} />
   </section>
 }

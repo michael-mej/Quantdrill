@@ -7,13 +7,15 @@ QuantDrill is a browser-based practice app for quant trading interviews. Train m
 ## Trainers
 
 - **Optiver 80-in-1** starts with 80 mental arithmetic questions in eight minutes. Practice with integers, decimals, and fractions. Choose your question count, time limit, answer format, and scoring rule.
-- **Short-term probability** generates problems about dice, cards, coin flips, random walks, and more. Choose free practice, a timed set, or Adaptive mode. Submit a fraction, decimal, or percentage to see the exact answer and a short explanation.
+- **Short-term probability** generates problems about dice, cards, coin flips, random walks, and more. Choose a seven- or ten-minute set and a difficulty from Easy to Very hard. Each set mixes levels around your choice. Turn on Adaptive to give weaker topics more practice.
 
 ## Progress and review
 
-Review your answers after a set and track scores, accuracy, and speed by category. Adaptive practice puts more weight on topics you find difficult. You can exclude or restore individual attempts and entire sets from your statistics.
+See a score out of 100 after each probability answer, based on accuracy, difficulty, and response time. Your overall and category skill ratings use your latest 30 rated answers. Compare how many questions you answer in full seven- and ten-minute sets, or check your Optiver average out of 80 across your latest 10 sets.
 
-Practice on desktop or mobile. On a keyboard, press **Enter** to submit, **S** to skip, and **Esc** to finish. Progress saves on your device, and signing in lets you sync it across devices.
+Review your answers after a set, track category accuracy and speed, and see which topics to train next. Delete practice sets you want removed from your history.
+
+Practice on desktop or mobile in the **Gamified** dark theme or the **Professional** light theme. On a keyboard, press **Enter** to submit, **S** to skip, and **Esc** to finish. Progress saves on your device, and signing in lets you sync it across devices.
 
 [Development and deployment guide](DEVELOPMENT.md)
 

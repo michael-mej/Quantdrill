@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js'
 import { guest, Journal } from './core/storage'
@@ -8,6 +8,7 @@ import { Practice, type Setup as DrillSetup } from './ui/Practice'
 import { Setup } from './ui/Setup'
 import { Stats } from './ui/Stats'
 import { Auth, type Profile } from './ui/Auth'
+import { arithmeticAverage, recentRating } from './core/rating'
 import './style.css'
 
 interface Account {
@@ -33,7 +34,11 @@ const returnIssue = callbackQuery.has('error') || callbackFragment.has('error')
   ? 'Sign-in did not finish. If you opened an email link, request a fresh one. You can also try GitHub when available.'
   : undefined
 
-function Workspace({ journal, user, signedIn, status, storageIssue }: Account & { status: SyncStatus; storageIssue: string }) {
+type Theme = 'gamified' | 'professional'
+
+function Workspace({ journal, user, signedIn, status, storageIssue, theme, setTheme }: Account & {
+  status: SyncStatus; storageIssue: string; theme: Theme; setTheme: (theme: Theme) => void
+}) {
   const history = useSyncExternalStore(journal.subscribe, journal.getHistory)
   const [trainer, setTrainer] = useState(trainers[0])
   const [page, setPage] = useState<'practice' | 'stats'>('practice')
@@ -42,6 +47,13 @@ function Workspace({ journal, user, signedIn, status, storageIssue }: Account & 
   const [statsMode, setStatsMode] = useState<string>()
   const [accountOpen, setAccountOpen] = useState(Boolean(returnIssue && !user))
   const practicing = Boolean(run && !reviewing)
+  const rating = trainer.rated
+    ? recentRating(history.attempts.filter(attempt => attempt.trainer === trainer.id))
+    : arithmeticAverage(history.runs.filter(item => item.trainer === trainer.id))
+
+  useLayoutEffect(() => {
+    if (!run) window.scrollTo(0, 0)
+  }, [page, trainer, run])
 
   function navigate(next: 'practice' | 'stats', mode?: string) {
     setRun(undefined)
@@ -75,7 +87,19 @@ function Workspace({ journal, user, signedIn, status, storageIssue }: Account & 
       <header className="topbar"><nav aria-label="Trainer pages">
         <button disabled={practicing} className={page === 'practice' ? 'tab active' : 'tab'} aria-current={page === 'practice' ? 'page' : undefined} onClick={() => navigate('practice')}>Practice</button>
         <button disabled={practicing} className={page === 'stats' ? 'tab active' : 'tab'} aria-current={page === 'stats' ? 'page' : undefined} onClick={() => navigate('stats', run?.mode)}>Statistics</button>
-      </nav></header>
+      </nav>
+      <div className="topbar-controls">
+        <div className="trainer-metric" aria-label={trainer.rated ? 'Skill rating, last 30 answers' : 'Average score, last 10 sets'}>
+          <div><span>{trainer.rated ? 'Skill rating' : 'Average score'}</span><small>{trainer.rated ? 'Last 30 answers' : 'Last 10 sets'}</small></div>
+          <strong>{rating === undefined ? '—' : trainer.rated ? rating : rating.toFixed(1)}<span>/{trainer.rated ? 100 : 80}</span></strong>
+        </div>
+        <label className="theme-control"><span>Theme</span>
+          <select value={theme} onChange={event => setTheme(event.target.value === 'professional' ? 'professional' : 'gamified')}>
+            <option value="gamified">Gamified</option>
+            <option value="professional">Professional</option>
+          </select>
+        </label>
+      </div></header>
       {storageIssue && <p className="global-error" role="alert">{storageIssue}</p>}
       {run ? <Practice setup={run} journal={journal} history={history} onClose={() => navigate('practice')}
         onComplete={() => setReviewing(true)} onStats={() => navigate('stats', run.mode)} /> :
@@ -86,6 +110,21 @@ function Workspace({ journal, user, signedIn, status, storageIssue }: Account & 
 }
 
 function App() {
+  const [theme, setTheme] = useState<Theme>(() => {
+    try {
+      return localStorage.getItem('qd-theme') === 'professional' ? 'professional' : 'gamified'
+    } catch {
+      return 'gamified'
+    }
+  })
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try {
+      localStorage.setItem('qd-theme', theme)
+    } catch {
+      // The current theme can still be used without saved preferences.
+    }
+  }, [theme])
   const [account, setAccount] = useState<Account | undefined>(() => {
     if (supabase && navigator.onLine) return
     const user = supabase ? cachedProfile() : null
@@ -143,7 +182,7 @@ function App() {
     }
   }, [account])
   if (!account) return <div className="loading" role="status">Opening QuantDrill…</div>
-  return <Workspace key={account.journal.scope} {...account} status={status} storageIssue={storageIssue} />
+  return <Workspace key={account.journal.scope} {...account} status={status} storageIssue={storageIssue} theme={theme} setTheme={setTheme} />
 }
 
 const root = document.getElementById('root')!

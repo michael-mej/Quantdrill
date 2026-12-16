@@ -108,3 +108,24 @@ test('question layout preserves mixed Boolean nesting without bracket notation',
   assert.equal(layout.items?.[0].items?.[1].items?.length, 2)
   assert.doesNotMatch(layout.text, /\[|\]/)
 })
+
+test('difficulty presets mostly serve their selected level and preserve a mix', () => {
+  const presets = ['easy', 'medium', 'hard', 'very-hard'] as const
+  for (const [index, preset] of presets.entries()) {
+    const random = seeded(72943 + index)
+    const seen = new Set<string>()
+    const counts = new Map<string, number>()
+    for (let i = 0; i < 300; i++) {
+      const result = generateSpec({ random, seen, settings: { difficulty: preset } })
+      seen.add(result.structure)
+      counts.set(result.level, (counts.get(result.level) ?? 0) + 1)
+    }
+    assert.ok((counts.get(preset) ?? 0) > 175, JSON.stringify([...counts]))
+    assert.ok(counts.size >= 3, JSON.stringify([...counts]))
+    if (preset === 'medium') {
+      assert.ok((counts.get('very-hard') ?? 0) < 20)
+      assert.ok((counts.get('easy') ?? 0) > 15)
+      assert.ok((counts.get('hard') ?? 0) > 15)
+    }
+  }
+})

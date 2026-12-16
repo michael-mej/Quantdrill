@@ -1,6 +1,7 @@
 import { integer, pick, seeded, type Random } from '../../core/random'
 import { ONE, Rational, ZERO } from '../../core/rational'
 import type { GenerationContext, PromptCondition, Trainer } from '../../core/trainer'
+import { difficulties, isDifficulty, probabilityTimes, type Difficulty } from '../../core/rating'
 import { describeMetric, eventKey, formatEvent, sampleAtom, sampleMetric, type Event } from './events'
 import { describeExperiment, kinds, makeExperiment, type Kind } from './experiment'
 import { enumerate, simulate, type Query, type Solution, type Spec } from './solver'
@@ -117,6 +118,7 @@ export function structuralHash(spec: Spec): string {
 
 export function generateSpec({ random, settings, seen, target }: GenerationContext) {
   const denominator = BigInt(Number(settings.denominator ?? 1000))
+  const difficulty = isDifficulty(settings.difficulty) ? drawDifficulty(settings.difficulty, random) : undefined
   for (let trial = 0; trial < 1200; trial++) {
     const preferred = trial < 100 ? target : undefined
     const { spec, symmetry } = compose(random, preferred)
@@ -128,16 +130,46 @@ export function generateSpec({ random, settings, seen, target }: GenerationConte
     const { answer, weight, eligible, redundant } = solution
     if (answer.compare(ZERO) === 0n || answer.compare(ONE) === 0n || answer.d > denominator || redundant) continue
     if (spec.given && (eligible === weight || eligible * 25n < weight)) continue
+    const level = assessDifficulty(spec, solution)
+    if (difficulty && trial < 1100 && level !== difficulty) continue
     const structure = structuralHash(spec)
-    if (!seen.has(structure)) return { spec, solution, categories, structure }
+    if (!seen.has(structure)) return { spec, solution, categories, structure, level }
   }
   throw new Error('Could not find a new question for these settings. Try a higher denominator limit.')
 }
 
 function complexity(event: Event): number {
   if (event.kind === 'and' || event.kind === 'or') return event.parts.reduce((sum, part) => sum + complexity(part), 0)
-  if (event.kind === 'not') return 1 + complexity(event.part)
+  if (event.kind === 'not') return 0.5 + complexity(event.part)
+  if (event.kind === 'halves' || event.kind === 'ascending' || event.kind === 'winner') return 1.7
+  if (event.kind === 'test' && ['run', 'fixed', 'peak', 'floor', 'product'].includes(event.metric.kind)) return 1.7
   return 1
+}
+
+function assessDifficulty({ experiment, query, given }: Spec, solution: Solution): Difficulty {
+  const main = query.kind === 'expectation' ? 2.4 : complexity(query.event)
+  const condition = given ? 1.2 + complexity(given) : 0
+  const size = Math.log2(solution.outcomes) * 0.22
+  const score = main + condition + size + (experiment.stop ? 0.8 : 0)
+  if (score < 2.65) return 'easy'
+  if (score < 4.05) return 'medium'
+  if (score < 5.75) return 'hard'
+  return 'very-hard'
+}
+
+function drawDifficulty(preset: Difficulty, random: Random): Difficulty {
+  const weights = {
+    easy: [82, 16, 2, 0],
+    medium: [14, 69, 15, 2],
+    hard: [2, 16, 69, 13],
+    'very-hard': [0, 3, 17, 80],
+  }
+  let roll = random() * 100
+  for (const [index, weight] of weights[preset].entries()) {
+    roll -= weight
+    if (roll < 0) return difficulties[index].id
+  }
+  return preset
 }
 
 function explain(spec: Spec, result: Solution): string {
@@ -156,7 +188,7 @@ function explain(spec: Spec, result: Solution): string {
 }
 
 function generate(context: GenerationContext) {
-  const { spec, solution, categories, structure } = generateSpec(context)
+  const { spec, solution, categories, structure, level } = generateSpec(context)
   const { random } = context
   const { experiment, given, query } = spec
   const condition = given && formatEvent(given, experiment, random)
@@ -180,8 +212,8 @@ function generate(context: GenerationContext) {
     layout: { setup, given: condition, ask, event },
     answer: solution.answer,
     explanation: explain(spec, solution),
-    categories, structure,
-    difficulty: Math.min(5, Math.max(1, Math.ceil((Math.log2(solution.outcomes) + 2 * (query.kind === 'expectation' ? 2 : complexity(query.event)) + (given ? 4 : 0) + (experiment.stop ? 2 : 0) - 2) / 4))),
+    categories, structure, level,
+    difficulty: difficulties.findIndex(item => item.id === level) + 1,
   }
 }
 
@@ -190,18 +222,19 @@ export const probabilityShort: Trainer = {
   name: 'Short-term probability',
   description: 'Practice probability, counting and expected value.',
   categories: [...Object.values(experimentTags), ...concepts],
-  modes: [{ id: 'free', label: 'Free practice' }, { id: 'timed', label: 'Timed set' }, { id: 'adaptive', label: 'Adaptive' }],
-  settings: mode => [
-    ...(mode === 'timed' ? [
-      { key: 'count', label: 'Questions', default: 20, min: 1, max: 100 },
-      { key: 'minutes', label: 'Minutes', default: 20, min: 1, max: 120 },
-    ] : []),
+  modes: probabilityTimes,
+  modeLabel: 'Time',
+  rated: true,
+  settings: () => [
+    { key: 'difficulty', label: 'Difficulty', default: 'medium', options: [...difficulties] },
+    { key: 'targeting', label: 'Question selection', default: 'mixed', options: [
+      { id: 'mixed', label: 'Mixed topics' }, { id: 'adaptive', label: 'Adaptive' },
+    ] },
     { key: 'denominator', label: 'Maximum denominator', default: 1000, min: 2, max: 10000 },
   ],
   rules: (mode, settings) => ({
-    count: mode === 'timed' ? Number(settings.count) : undefined,
-    seconds: mode === 'timed' ? Number(settings.minutes) * 60 : undefined,
-    penalize: false, feedback: true,
+    seconds: (mode === '10' ? 10 : 7) * 60,
+    penalize: false, feedback: true, adaptive: settings.targeting === 'adaptive',
   }),
   check: (question, input) => {
     const value = Rational.parse(input)

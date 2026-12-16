@@ -1,5 +1,6 @@
 import type { Random } from './random'
 import type { Rational } from './rational'
+import type { Difficulty } from './rating'
 
 export interface PromptCondition {
   text: string
@@ -13,6 +14,7 @@ export interface Question {
   explanation: string
   categories: string[]
   difficulty: number
+  level?: Difficulty
   presentation?: 'equation'
   choices?: string[]
   structure?: string
@@ -40,6 +42,7 @@ export interface SessionRules {
   seconds?: number
   penalize: boolean
   feedback: boolean
+  adaptive?: boolean
 }
 
 export interface Trainer {
@@ -48,6 +51,8 @@ export interface Trainer {
   description: string
   categories: readonly string[]
   modes: readonly Mode[]
+  modeLabel?: string
+  rated?: boolean
   settings(mode: string): readonly Setting[]
   rules(mode: string, settings: Settings): SessionRules
   generate(context: GenerationContext): Question

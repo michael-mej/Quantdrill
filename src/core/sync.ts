@@ -18,7 +18,7 @@ export async function githubSignInEnabled(signal?: AbortSignal): Promise<boolean
   return settings.external?.github === true
 }
 
-export type SyncStatus = 'Local only' | 'Offline' | 'Syncing' | 'Synced' | 'Sync failed'
+export type SyncStatus = 'Local only' | 'Offline' | 'Syncing' | 'Synced' | 'Sync failed' | 'Cloud deletion setup needed'
 
 export function syncJournal(journal: Journal, changed: (status: SyncStatus) => void) {
   const client = supabase
@@ -28,6 +28,7 @@ export function syncJournal(journal: Journal, changed: (status: SyncStatus) => v
   let pushAgain = false
   let pullAgain = false
   let queue: ReturnType<typeof setTimeout> | undefined
+  let deletionReady = false
   const pageSize = 500
 
   async function sync(pull = false) {
@@ -66,7 +67,11 @@ export function syncJournal(journal: Journal, changed: (status: SyncStatus) => v
           cursor = data[data.length - 1].id
         }
       }
-      if (!disposed) changed('Synced')
+      if (!disposed && journal.hasDeletedSets() && !deletionReady) {
+        const { data } = await client.rpc('drill_deletion_ready')
+        deletionReady = data === true
+      }
+      if (!disposed) changed(journal.hasDeletedSets() && !deletionReady ? 'Cloud deletion setup needed' : 'Synced')
     } catch {
       if (!disposed) changed(navigator.onLine ? 'Sync failed' : 'Offline')
     } finally {
