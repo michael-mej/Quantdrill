@@ -127,3 +127,47 @@ test('permanent set deletion purges linked records and blocks stale uploads in e
     assert.equal(deviceStorage.length, 2)
   }
 })
+
+test('arithmetic mix emphasizes fractions and two-digit products with occasional longer decimals', () => {
+  const random = seeded(7306)
+  const context = { random, settings: {}, seen: new Set<string>() }
+  const formats = { Integers: 0, Fractions: 0, Decimals: 0 }
+  let integerProducts = 0
+  let twoDigitProducts = 0
+  let largerProducts = 0
+  let longerDecimalDivisions = 0
+  let signedDecimalDivisions = 0
+  const max = new Rational(10_000)
+  const digits = (value: string) => value.match(/\.(\d+)/)?.[1].length ?? 0
+  for (let i = 0; i < 8000; i++) {
+    const question = arithmetic.generate(context)
+    const [operation, format] = question.categories as [string, keyof typeof formats]
+    formats[format]++
+    const [left, , right] = question.explanation.split(' ')
+    const parse = (operand: string) => Rational.parse(operand.replace(/[()]/g, ''))!
+    const a = parse(left).abs()
+    const b = parse(right).abs()
+    assert.ok([a, b, question.answer.abs()].every(value => value.compare(max) < 0n))
+    if (format === 'Integers' && operation === 'Multiplication') {
+      integerProducts++
+      twoDigitProducts += Number(a.n >= 10n && a.n < 100n && b.n >= 10n && b.n < 100n)
+      largerProducts += Number(a.n >= 20n && b.n >= 20n)
+    }
+    if (format === 'Fractions' && (operation === 'Multiplication' || operation === 'Division')) {
+      assert.notEqual(a.compare(b), 0n, 'Identical fractions make the product or quotient too easy')
+      if (operation === 'Division') assert.notEqual(a.n, b.n, 'Division should require more than cancelling equal numerators')
+    }
+    if (format === 'Decimals' && operation === 'Division' && digits(left) > 3) {
+      assert.ok(digits(left) <= 5)
+      assert.doesNotMatch(question.prompt, /\?/)
+      longerDecimalDivisions++
+      signedDecimalDivisions += Number(parse(right).n < 0n)
+    }
+  }
+  assert.ok(formats.Decimals / 8000 > 0.16 && formats.Decimals / 8000 < 0.24)
+  assert.ok(formats.Fractions > formats.Decimals)
+  assert.ok(twoDigitProducts / integerProducts > 0.57 && twoDigitProducts / integerProducts < 0.71)
+  assert.ok(largerProducts / integerProducts > 0.08 && largerProducts / integerProducts < 0.19)
+  assert.ok(longerDecimalDivisions > 0 && longerDecimalDivisions / 8000 < 0.02)
+  assert.ok(signedDecimalDivisions > 0)
+})
