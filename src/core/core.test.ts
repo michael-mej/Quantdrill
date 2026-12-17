@@ -29,13 +29,40 @@ test('grading uses exact arithmetic and handles signed fractions and percentages
   assert.equal(probabilityShort.check(question, ''), undefined)
 })
 
-test('arithmetic choice questions have one correct answer and four distinct choices', () => {
+test('arithmetic choices are comparable in sign, size, and format, with one correct answer', () => {
   const random = seeded(752)
-  for (let i = 0; i < 500; i++) {
+  const missing = new Set<string>()
+  for (let i = 0; i < 4000; i++) {
     const question = arithmetic.generate({ random, settings: { answerMode: 'choice' }, seen: new Set() })
-    assert.equal(new Set(question.choices).size, 5)
-    assert.equal(question.choices?.filter(choice => arithmetic.check(question, choice)).length, 1)
+    const { answer, choices } = question
+    assert.ok(choices)
+    assert.equal(new Set(choices.map(choice => Rational.parse(choice)?.toString())).size, 5)
+    const correct = choices.filter(choice => arithmetic.check(question, choice))
+    assert.equal(correct.length, 1)
+    const expectedFormat = (choice: string) => [choice.includes('/'), choice.split('.')[1]?.length ?? 0] as const
+    const increment = new Rational(1n, 10n ** BigInt(expectedFormat(correct[0])[1]))
+    const relative = answer.abs().div(new Rational(8))
+    const floor = question.categories[1] === 'Fractions' && answer.d !== 1n
+      ? new Rational(5n, answer.d) : increment.mul(new Rational(5))
+    const limit = relative.compare(floor) > 0n ? relative : floor
+    for (const choice of choices) {
+      const value = Rational.parse(choice)!
+      assert.deepEqual(expectedFormat(choice), expectedFormat(correct[0]))
+      if (answer.n !== 0n) assert.equal(value.n > 0n ? 1 : value.n < 0n ? -1 : 0, answer.n > 0n ? 1 : -1)
+      assert.ok(value.sub(answer).abs().compare(limit) <= 0n)
+    }
+    if (question.prompt.includes('?')) {
+      const [left, operation, right, equals, result] = question.prompt.split(' ')
+      assert.equal(equals, '=')
+      const parse = (operand: string) => operand === '?' ? answer : Rational.parse(operand.replace(/[()]/g, ''))!
+      const a = parse(left)
+      const b = parse(right)
+      const evaluated = operation === '+' ? a.add(b) : operation === '−' ? a.sub(b) : operation === '×' ? a.mul(b) : a.div(b)
+      assert.equal(evaluated.compare(parse(result)), 0n)
+      missing.add(question.categories.join(' / '))
+    }
   }
+  assert.equal(missing.size, 12)
 })
 
 test('journal imports guest records, deduplicates server rows and keeps accounts separate', () => {

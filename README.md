@@ -6,7 +6,7 @@ QuantDrill is a browser-based practice app for quant trading interviews. Train m
 
 ## Trainers
 
-- **Optiver 80-in-1** starts with 80 mental arithmetic questions in eight minutes. Practice with integers, decimals, and fractions. Choose your question count, time limit, answer format, and scoring rule. Click or tap a multiple-choice answer to submit it immediately.
+- **Optiver 80-in-1** starts with 80 mental arithmetic questions in eight minutes. Practice with integers, decimals, and fractions, including equations with a missing number. Choose typed answers or multiple choice with close distractors. Click or tap a choice to submit it immediately.
 - **Short-term probability** generates problems about dice, cards, coin flips, random walks, and more. Choose a seven- or ten-minute set and a difficulty from Easy to Very hard. Each set mixes levels around your choice. Turn on Adaptive to give weaker topics more practice.
 
 ## Progress and review
