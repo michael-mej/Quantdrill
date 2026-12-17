@@ -143,7 +143,7 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
     }
   }
 
-  function submit(skip = false) {
+  function submit(skip = false, choiceIndex?: number) {
     if (finished || !question) return
     if (deadline.current && Date.now() >= deadline.current) {
       endTimed()
@@ -157,7 +157,7 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
       if (rules.count !== undefined && entries.length >= rules.count) finish(entries)
       return
     }
-    const index = /^[1-5]$/.test(answer.trim()) ? Number(answer.trim()) - 1 : -1
+    const index = choiceIndex ?? (/^[1-5]$/.test(answer.trim()) ? Number(answer.trim()) - 1 : -1)
     const selected = question.choices ? question.choices[index] : answer
     const correct = skip || selected === undefined ? undefined : trainer.check(question, selected)
     if (!skip && correct === undefined) {
@@ -258,7 +258,7 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
         <form onSubmit={event => { event.preventDefault(); submit() }}>
           {question.choices && <div className="choices" aria-label="Answer choices">{question.choices.map((choice, index) =>
             <button key={choice} type="button" className={answer === String(index + 1) ? 'choice selected' : 'choice'}
-              aria-pressed={answer === String(index + 1)} onClick={() => { setAnswer(String(index + 1)); inputRef.current?.focus() }}>
+              disabled={Boolean(feedback)} onClick={() => submit(false, index)}>
               <kbd>{index + 1}</kbd>{choice}
             </button>)}</div>}
           <label htmlFor="answer">{question.choices ? 'Choice number' : 'Your answer'}</label>
