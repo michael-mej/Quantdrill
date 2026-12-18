@@ -30,14 +30,14 @@ function timerLabel(ms: number): string {
 
 function playAnswerSound(audio: AudioContext, correct: boolean) {
   const now = audio.currentTime
-  const duration = correct ? 0.06 : 0.18
+  const duration = correct ? 0.03 : 0.18
   const tone = audio.createOscillator()
   const volume = audio.createGain()
-  tone.type = correct ? 'sine' : 'triangle'
-  tone.frequency.setValueAtTime(correct ? 1350 : 145, now)
-  tone.frequency.exponentialRampToValueAtTime(correct ? 650 : 90, now + duration)
+  tone.type = 'triangle'
+  tone.frequency.setValueAtTime(correct ? 540 : 145, now)
+  if (!correct) tone.frequency.exponentialRampToValueAtTime(90, now + duration)
   volume.gain.setValueAtTime(0.001, now)
-  volume.gain.linearRampToValueAtTime(correct ? 0.12 : 0.08, now + 0.006)
+  volume.gain.linearRampToValueAtTime(correct ? 0.1 : 0.08, now + (correct ? 0.002 : 0.006))
   volume.gain.exponentialRampToValueAtTime(0.001, now + duration)
   tone.connect(volume).connect(audio.destination)
   tone.start(now)
@@ -99,7 +99,7 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
     if (audio) void audio.close().catch(() => {})
   }, [])
 
-  async function playArithmeticFeedback(correct: boolean) {
+  async function playFeedbackSound(correct: boolean) {
     try {
       const audio = audioRef.current ??= new AudioContext()
       if (audio.state !== 'running') await audio.resume()
@@ -201,9 +201,9 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
     }
     const entry = save(skip ? 'skip' : correct ? 'correct' : 'wrong', skip ? '' : selected ?? '')
     if (!entry) return
-    if (trainer.id === 'arithmetic' && correct !== undefined) {
+    if (correct !== undefined) {
       if (!correct) setWrongFlash(entry.attempt.id)
-      void playArithmeticFeedback(correct)
+      void playFeedbackSound(correct)
     }
     const all = [...entries, entry]
     setEntries(all)
