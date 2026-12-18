@@ -28,6 +28,22 @@ function timerLabel(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
+function playAnswerSound(audio: AudioContext, correct: boolean) {
+  const now = audio.currentTime
+  const duration = correct ? 0.06 : 0.18
+  const tone = audio.createOscillator()
+  const volume = audio.createGain()
+  tone.type = correct ? 'sine' : 'triangle'
+  tone.frequency.setValueAtTime(correct ? 1350 : 145, now)
+  tone.frequency.exponentialRampToValueAtTime(correct ? 650 : 90, now + duration)
+  volume.gain.setValueAtTime(0.001, now)
+  volume.gain.linearRampToValueAtTime(correct ? 0.12 : 0.08, now + 0.006)
+  volume.gain.exponentialRampToValueAtTime(0.001, now + duration)
+  tone.connect(volume).connect(audio.destination)
+  tone.start(now)
+  tone.stop(now + duration)
+}
+
 export function Practice({ setup, journal, history, onClose, onComplete, onStats }: {
   setup: Setup; journal: Journal; history: History; onClose: () => void; onComplete: () => void; onStats: () => void
 }) {
@@ -39,7 +55,9 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
   const [feedback, setFeedback] = useState<Entry>()
   const [finished, setFinished] = useState<Run>()
   const [issue, setIssue] = useState('')
+  const [wrongFlash, setWrongFlash] = useState<string>()
   const [remaining, setRemaining] = useState(rules.seconds ? rules.seconds * 1000 : undefined)
+  const audioRef = useRef<AudioContext>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const finishRef = useRef<HTMLHeadingElement>(null)
   const started = useRef(0)
@@ -74,6 +92,22 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
     initialized.current = true
     serve()
   }, [])
+
+  useEffect(() => () => {
+    const audio = audioRef.current
+    audioRef.current = null
+    if (audio) void audio.close().catch(() => {})
+  }, [])
+
+  async function playArithmeticFeedback(correct: boolean) {
+    try {
+      const audio = audioRef.current ??= new AudioContext()
+      if (audio.state !== 'running') await audio.resume()
+      if (audioRef.current === audio) playAnswerSound(audio, correct)
+    } catch {
+      // Audio availability should never interrupt a drill.
+    }
+  }
 
   useLayoutEffect(() => {
     if (finished) finishRef.current?.focus()
@@ -167,6 +201,10 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
     }
     const entry = save(skip ? 'skip' : correct ? 'correct' : 'wrong', skip ? '' : selected ?? '')
     if (!entry) return
+    if (trainer.id === 'arithmetic' && correct !== undefined) {
+      if (!correct) setWrongFlash(entry.attempt.id)
+      void playArithmeticFeedback(correct)
+    }
     const all = [...entries, entry]
     setEntries(all)
     if (rules.count !== undefined && all.length >= rules.count) {
@@ -207,12 +245,14 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
   const modeLabel = trainer.modes.find(item => item.id === mode)?.label
   const presetLabel = difficulties.find(item => item.id === settings.difficulty)?.label
   const sessionLabel = [modeLabel, presetLabel, rules.adaptive ? 'Adaptive' : undefined].filter(Boolean).join(' · ')
+  const answerFlash = wrongFlash && <div key={wrongFlash} className="wrong-answer-flash" aria-hidden="true" />
   if (finished) {
     const run = history.runs.find(item => item.id === finished.id) ?? finished
     const avg = entries.reduce((sum, e) => sum + e.attempt.elapsedMs, 0) / entries.length
     const answered = run.correct + run.wrong
     const rows = categoryStats(entries.map(e => e.attempt), trainer.categories).filter(row => row.seen)
     return <section className="screen practice-width">
+      {answerFlash}
       <div className="screen-title"><div><p className="eyebrow">{sessionLabel}</p><h1 ref={finishRef} tabIndex={-1}>Set complete</h1></div></div>
       <div className="result-actions">
         <button className="primary" onClick={onClose}>Back to trainer</button>
@@ -246,6 +286,7 @@ export function Practice({ setup, journal, history, onClose, onComplete, onStats
 
   const number = entries.length + (feedback || !activeAttempt.current ? 0 : 1)
   return <section className="screen practice-width">
+    {answerFlash}
     <div className="screen-title"><div><p className="eyebrow">{trainer.name}</p><h1>{sessionLabel}</h1></div><button className="ghost" onClick={() => finish(entries)}>Finish <kbd>Esc</kbd></button></div>
     <div className="practice-meta">
       <span>{number ? `Question ${number}${rules.count ? ` / ${rules.count}` : ''}` : 'Getting question'}</span>
