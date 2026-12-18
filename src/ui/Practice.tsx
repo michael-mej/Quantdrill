@@ -37,7 +37,7 @@ function playAnswerSound(audio: AudioContext, correct: boolean) {
   tone.frequency.setValueAtTime(correct ? 540 : 145, now)
   if (!correct) tone.frequency.exponentialRampToValueAtTime(90, now + duration)
   volume.gain.setValueAtTime(0.001, now)
-  volume.gain.linearRampToValueAtTime(correct ? 0.1 : 0.095, now + (correct ? 0.002 : 0.006))
+  volume.gain.linearRampToValueAtTime(correct ? 0.1 : 0.32, now + (correct ? 0.002 : 0.006))
   volume.gain.exponentialRampToValueAtTime(0.001, now + duration)
   tone.connect(volume).connect(audio.destination)
   tone.start(now)
